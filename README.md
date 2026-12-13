@@ -20,7 +20,7 @@ TeamZip is a lightweight Mac chat app in development for use with Microsoft Team
 We welcome first-time contributors, designers and anyone with a daily chat workflow to share. You can help without a Microsoft account.
 
 - [Start the first implementation](docs/HANDOFF.md) with a native Mac window and simulated conversations.
-- [Pick a contribution](CONTRIBUTING.md) or [suggest a workflow](https://github.com/schneidermayer/teamzip/issues/new). Please use fictional examples.
+- [Pick a contribution](CONTRIBUTING.md) or [suggest a workflow](https://github.com/schneidermayer/TeamZip/issues/new). Please use fictional examples.
 - [Review the service integration questions](docs/INTEGRATION.md) before proposing live sign-in.
 - [Report a security issue privately](SECURITY.md).
 
