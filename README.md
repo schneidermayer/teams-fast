@@ -1,25 +1,26 @@
-# Twinfinch
+# TeamZip
 
-**Two work accounts. One Mac window.**
+**Fast chat. Small footprint. Native to macOS.**
 
-Twinfinch is a lightweight, keyboard-first chat app in development for macOS. The goal is to work with Microsoft Teams so you can switch accounts without losing your place or replying from the wrong one.
+TeamZip is a lightweight Mac chat app in development for use with Microsoft Teams. We want chats to open quickly, long threads to scroll smoothly and the app to stay quiet when you’re away.
 
-**Status — planning.** This repository contains the design and contributor guides. There is no app to download or build yet. The first milestone uses fictional conversations and runs entirely offline.
+**Status — planning.** There is no app to download or build yet. We’re starting with an offline demo using fictional conversations. Live integration is still under review.
 
-## The first minute
+## What we’re building toward
 
-1. Open a chat in Cedar and start typing a reply.
-2. Press **⌘2** to switch to Harbor. The account name beside the composer changes. Your Cedar draft stays in Cedar.
-3. Open a Cedar notification. Twinfinch returns to the right account, conversation and draft.
-
-Both accounts should receive updates independently. Reading one inbox should leave the other untouched. Meetings can open in the browser so chat stays lightweight.
+- **Speed you can measure.** Track startup time, chat switching, idle CPU and memory use with repeatable offline tests.
+- **Chats and channels.** Read conversations, follow threads, reply and react in one window.
+- **Quick navigation.** Jump to a person, channel or recent message with ⌘K.
+- **Useful notifications.** Open the exact conversation that needs your attention.
+- **Multiple accounts.** Switch workspaces without losing drafts or your place in a thread.
+- **Lightweight meetings.** Open meeting links in the browser so the chat app can stay small.
 
 ## Build it with us
 
-We welcome first-time contributors, designers and people who use more than one work account. You can help without a Microsoft account.
+We welcome first-time contributors, designers and anyone with a daily chat workflow to share. You can help without a Microsoft account.
 
-- [Start the first implementation](docs/HANDOFF.md) with a small native Mac window and two simulated inboxes.
-- [Pick a contribution](CONTRIBUTING.md) or [suggest a workflow](https://github.com/schneidermayer/twinfinch/issues/new). Please use fictional examples.
+- [Start the first implementation](docs/HANDOFF.md) with a native Mac window and simulated conversations.
+- [Pick a contribution](CONTRIBUTING.md) or [suggest a workflow](https://github.com/schneidermayer/teamzip/issues/new). Please use fictional examples.
 - [Review the service integration questions](docs/INTEGRATION.md) before proposing live sign-in.
 - [Report a security issue privately](SECURITY.md).
 
@@ -27,4 +28,4 @@ We welcome first-time contributors, designers and people who use more than one w
 
 [MIT](LICENSE) © 2026 Hannes Schneidermayer.
 
-Twinfinch is an independent project. Microsoft does not sponsor or endorse it. Microsoft and Microsoft Teams are trademarks of the Microsoft group of companies.
+TeamZip is an independent project. Microsoft does not sponsor or endorse it. Microsoft and Microsoft Teams are trademarks of the Microsoft group of companies.

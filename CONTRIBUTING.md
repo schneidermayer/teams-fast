@@ -1,17 +1,18 @@
-# Contributing to Twinfinch
+# Contributing to TeamZip
 
-Thanks for helping people keep their work accounts separate. You can review a design, write a test or implement a small piece of the app. No live sign-in is needed.
+Help us make everyday team chat fast and comfortable on a Mac. You can review a design, write a test or implement a small piece of the app. No live sign-in is needed.
 
 ## Pick a starting point
 
 | Area | A useful first contribution | How to check it |
 | --- | --- | --- |
-| Design | Sketch the account switcher and composer with long, similar account names. | Can someone tell who will send a message without relying on color? |
+| Design | Sketch a compact sidebar for direct chats, group chats and channels. | Long names and unread counts remain legible at larger text sizes. |
 | Demo data | Give Cedar and Harbor a chat with the same ID and different messages. | The two histories and drafts stay separate. |
-| Keyboard access | Describe focus and VoiceOver behavior for ⌘1 and ⌘2. | Switching works with the keyboard alone and announces the destination. |
+| Keyboard access | Describe the ⌘K flow from a search result to a reply. | VoiceOver announces the destination and Escape returns focus to the previous view. |
+| Performance | Create a repeatable sample of long threads with invented text. | Rerunning the fixture produces the same messages and ordering. |
 | Tests | Deliver a late reply from Cedar while Harbor is selected. | Only Cedar updates. Harbor keeps focus and its own draft. |
 
-Read the [implementation handoff](docs/HANDOFF.md) for the first milestone. Check [open issues](https://github.com/schneidermayer/twinfinch/issues) to avoid overlapping work. A small correction can go straight to a pull request. For a larger change, describe the user problem in an issue first so we can agree on the approach.
+Read the [implementation handoff](docs/HANDOFF.md) for the first milestone. Check [open issues](https://github.com/schneidermayer/teamzip/issues) to avoid overlapping work. A small correction can go straight to a pull request. For a larger change, describe the user problem in an issue first so we can agree on the approach.
 
 ## Send a change
 

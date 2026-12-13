@@ -2,13 +2,13 @@
 
 Reviewed on 14 December 2026
 
-Twinfinch currently has no service integration. These notes identify engineering decisions and questions for counsel. Legal clearance remains open. The [MIT license](../LICENSE) covers the project code. Rights to use an online service, its data and its branding are separate.
+TeamZip currently has no service integration. These notes identify engineering decisions and questions for counsel. Legal clearance remains open. The [MIT license](../LICENSE) covers the project code. Rights to use an online service, its data and its branding are separate.
 
 ## Is the proposed use permitted?
 
 Microsoft's [Online Services Acceptable Use Policy](https://www.microsoft.com/licensing/terms/product/ForOnlineServices/All) restricts how customers and people accessing the service through them may use it. It includes a restriction on using the service “to replicate product functionality” and limits scraping, reverse engineering and bypassing API limits. Violation can lead to suspension.
 
-The [Microsoft API Terms, sections 2–5](https://learn.microsoft.com/en-us/legal/microsoft-apis/terms-of-use) allow integrations subject to conditions. A documented endpoint alone does not settle whether a standalone client is allowed under a given agreement. Before live use, identify the applicable customer agreement and tenant policies. Seek legal review or written clarification from Microsoft on the intended two-account chat workflow. Record which uses and environments are permitted. Keep the offline demo useful independently of this decision.
+The [Microsoft API Terms, sections 2–5](https://learn.microsoft.com/en-us/legal/microsoft-apis/terms-of-use) allow integrations subject to conditions. A documented endpoint alone does not settle whether a standalone client is allowed under a given agreement. Before live use, identify the applicable customer agreement and tenant policies. Seek legal review or written clarification from Microsoft on the proposed chat, channel and multi-account workflows. Record which uses and environments are permitted. Keep the offline demo useful independently of this decision.
 
 Use invented fixtures for performance testing. Section 3(b)(9) restricts using the APIs or data obtained through them to benchmark a Microsoft offering without express written permission under an agreement.
 
@@ -24,6 +24,8 @@ Use invented fixtures for performance testing. Section 3(b)(9) restricts using t
 | List chat metadata only | `Chat.ReadBasic` | [List chats](https://learn.microsoft.com/en-us/graph/api/chat-list?view=graph-rest-1.0) |
 | Read history and list chats | `Chat.Read` | [List chat messages](https://learn.microsoft.com/en-us/graph/api/chat-list-messages?view=graph-rest-1.0) |
 | Explicitly send to an existing chat | `ChatMessage.Send` | [Send a chat message](https://learn.microsoft.com/en-us/graph/api/chat-post-messages?view=graph-rest-1.0) |
+
+These permissions cover chats. Channel threads, reactions and search require separate API and permission review.
 
 ## Distribution checklist
 
