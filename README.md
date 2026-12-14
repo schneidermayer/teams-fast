@@ -2,24 +2,93 @@
 
 **Fast chat. Small footprint. Native to macOS.**
 
-TeamZip is a lightweight Mac chat app in development for use with Microsoft Teams. We want chats to open quickly, long threads to scroll smoothly and the app to stay quiet when you’re away.
+TeamZip is a lightweight native macOS chat app in development for use with Microsoft Teams. Chats open quickly, long threads scroll smoothly via AppKit `NSTableView` cell reuse, reading position stays anchored when new messages arrive, and the app stays quiet when you’re away.
 
-**Status — planning.** There is no app to download or build yet. We’re starting with an offline demo using fictional conversations. Live integration is still under review.
+**Status — offline two-account demo + opt-in read-only Graph preview.** Launching `TeamZip` runs completely offline by default with two fictional accounts (Cedar and Harbor). An opt-in read-only Microsoft Graph adapter (`Chat.Read`, manual refresh only, macOS Keychain token storage) is included behind an explicit preview sheet pending legal and tenant clearance (see [docs/INTEGRATION.md](docs/INTEGRATION.md)).
 
-## What we’re building toward
+![TeamZip offline demo window](docs/assets/demo-window.png)
 
-- **Speed you can measure.** Track startup time, chat switching, idle CPU and memory use with repeatable offline tests.
-- **Chats and channels.** Read conversations, follow threads, reply and react in one window.
-- **Quick navigation.** Jump to a person, channel or recent message with ⌘K.
-- **Useful notifications.** Open the exact conversation that needs your attention.
-- **Multiple accounts.** Switch workspaces without losing drafts or your place in a thread.
-- **Lightweight meetings.** Open meeting links in the browser so the chat app can stay small.
+## Requirements
+
+- **macOS 14.0+** (Sonoma or newer)
+- **Swift 6.0+** (standard Apple toolchain, zero third-party dependencies)
+
+## Try it locally
+
+```sh
+swift test
+swift run TeamZip --demo
+```
+
+Launching without arguments (`swift run TeamZip`) also stays completely offline.
+
+To reproduce the isolated-process release benchmark:
+
+```sh
+swift run -c release TeamZip --benchmark --idle-seconds 60
+```
+
+## What’s built
+
+- **Per-account workspaces.** Cedar and Harbor each own their own conversations, selected chat, per-chat drafts, scroll anchors, unread counts, and pending sends. Switching accounts requires no reload.
+- **Native AppKit timeline & reading-position preservation.** Flattened root + indented thread-reply rows in a reusable `NSTableView` keep memory tiny and scrolling smooth. Incoming messages never yank your viewport when you are scrolled up reading older history; a `"N new messages"` pill lets you jump back to the bottom.
+- **Local message search (`⌘F` / `⇧⌘F`).** Search messages and sender names locally within the current workspace or across all workspaces (with explicit account labels), jumping directly to the matching conversation and highlighting the target message or thread reply.
+- **Reactions.** Toggle emoji reactions on messages and thread replies with optimistic updates, rollback on failure, per-account isolation, and deduplicated event handling.
+- **Unread keyboard navigation (`⌥⌘↓` / `⌥⌘↑`).** Step deterministically through unread conversations in sidebar order and across workspaces, plus `⇧⌘R` to mark read.
+- **Quick switcher (`⌘K`).** Filter local conversations by name, open with **Return**, and restore previous focus with **Escape**.
+- **Per-account local cache & macOS Keychain credentials.** `FileAccountCacheStore` isolates accounts in SHA-256 hashed `0700` directories with `0600` files, enforces age/count retention policies, and deletes cached data on sign-out or account removal. `KeychainCredentialStore` keeps tokens in the macOS Keychain and removes them on account removal.
+- **Native notification routing & meeting browser handoff.** Native macOS notification clicks (when bundled as `.app`) and in-app alerts both route through the same generation-checked `Destination` type. HTTPS Teams meeting links show an explicit account-labeled browser handoff confirmation (`Open meeting in browser · Cedar`).
+- **Opt-in read-only Microsoft Graph adapter.** `GraphChatService` supports `Chat.ReadBasic` / `Chat.Read` with manual refresh (`⌘R`), `429` + `Retry-After` handling, HTML-to-plain-text decoding, zero hardcoded app IDs/secrets, and zero background polling timers.
+
+## Keyboard shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| `⌘K` | Quick switcher (jump to chat or channel) |
+| `⌘F` | Search local messages in current workspace |
+| `⇧⌘F` | Search local messages across all workspaces |
+| `⌥⌘↓` / `⌥⌘↑` | Next / previous unread conversation |
+| `⇧⌘R` | Mark current conversation read |
+| `⌘R` | Refresh current workspace manually |
+| `⌘1` – `⌘9` | Switch account workspace |
+| `⇧⌘I` | Demo: inject simulated incoming message in other account |
+
+## Test coverage
+
+30 tests across 10 suites verify isolation, routing, drafts, in-flight sends, reactions, search, unread navigation, reading position, cache retention/deletion, credentials, notifications, meeting handoff, and the mocked read-only Graph adapter:
+
+- [`AccountIsolationTests.swift`](Tests/TeamZipCoreTests/AccountIsolationTests.swift)
+- [`NavigationAndDraftTests.swift`](Tests/TeamZipCoreTests/NavigationAndDraftTests.swift)
+- [`SendLifecycleTests.swift`](Tests/TeamZipCoreTests/SendLifecycleTests.swift)
+- [`EventRoutingTests.swift`](Tests/TeamZipCoreTests/EventRoutingTests.swift)
+- [`LifecycleTests.swift`](Tests/TeamZipCoreTests/LifecycleTests.swift)
+- [`BenchmarkFixtureTests.swift`](Tests/TeamZipCoreTests/BenchmarkFixtureTests.swift)
+- [`SearchReactionsUnreadTests.swift`](Tests/TeamZipCoreTests/SearchReactionsUnreadTests.swift)
+- [`AccountCacheTests.swift`](Tests/TeamZipCoreTests/AccountCacheTests.swift)
+- [`NotificationAndHandoffTests.swift`](Tests/TeamZipCoreTests/NotificationAndHandoffTests.swift)
+- [`GraphChatServiceTests.swift`](Tests/TeamZipCoreTests/GraphChatServiceTests.swift)
+
+## Measured offline baseline
+
+Measured on a release build (`swift run -c release TeamZip --benchmark --idle-seconds 60`) in isolated child processes per session using `DemoFixtures.makeBenchmarkPair(conversationsPerAccount: 24, messagesPerConversation: 120)` with 100 warm switches and a 60-second idle window.
+
+- **Commit:** `f7e480f` (working tree)
+- **Machine:** Apple M3 Max, 96 GB RAM
+- **OS & toolchain:** macOS 27.2.1 (Build 26B131), Swift 6.4.2
+
+| Session | Dataset | First rendered chat | Warm switch median (100 runs) | Warm switch p95 (100 runs) | Local search (all) | Physical footprint | Idle CPU (60s) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 account (Cedar) | 24 chats, 2,880 messages | 165.78 ms | 17.98 ms | 24.89 ms | 7.67 ms | 41.6 MB | 0.04% |
+| 2 accounts (Cedar + Harbor) | 48 chats, 5,760 messages | 187.13 ms | 23.27 ms | 36.99 ms | 15.18 ms | 53.4 MB | 0.04% |
+
+**Initial targets** (from [docs/HANDOFF.md](docs/HANDOFF.md), separate from measured baseline above): under 200 MB physical footprint with both accounts, warm-switch p95 below 50 ms, and low idle CPU. All three targets are met in the measured release baseline above.
 
 ## Build it with us
 
 We welcome first-time contributors, designers and anyone with a daily chat workflow to share. You can help without a Microsoft account.
 
-- [Start the first implementation](docs/HANDOFF.md) with a native Mac window and simulated conversations.
+- [Read the implementation handoff](docs/HANDOFF.md) for architecture and milestones.
+- [Read the Rust + UniFFI evaluation](docs/RUST_EVALUATION.md) for the backend boundary decision.
 - [Pick a contribution](CONTRIBUTING.md) or [suggest a workflow](https://github.com/schneidermayer/TeamZip/issues/new). Please use fictional examples.
 - [Review the service integration questions](docs/INTEGRATION.md) before proposing live sign-in.
 - [Report a security issue privately](SECURITY.md).

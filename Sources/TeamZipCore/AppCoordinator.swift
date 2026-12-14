@@ -1,0 +1,417 @@
+import Foundation
+import Observation
+
+@MainActor
+@Observable
+public final class AppCoordinator {
+    public private(set) var accountOrder: [AccountID] = []
+    public private(set) var workspaces: [AccountID: AccountWorkspace] = [:]
+    public private(set) var selectedAccountID: AccountID?
+    public private(set) var alerts: [InAppAlert] = []
+    public var isWindowActive: Bool = true
+    public var isQuickSwitcherPresented: Bool = false
+    public var isMessageSearchPresented: Bool = false
+    public var messageSearchScope: MessageSearchScope = .currentWorkspace
+    public var isConnectAccountPresented: Bool = false
+    public var highlightedMessageKey: MessageKey?
+    public private(set) var scrollTargetMessageKey: MessageKey?
+    public private(set) var scrollTargetToken: UUID = UUID()
+
+    @ObservationIgnored public let credentialStore: (any CredentialStore)?
+    @ObservationIgnored public let cacheStore: (any AccountCacheStore)?
+    @ObservationIgnored private var notificationDeliverer: (any NotificationDelivering)?
+    @ObservationIgnored private var lastGenerationByAccountID: [AccountID: SessionGeneration] = [:]
+    @ObservationIgnored private var demoServices: [AccountID: DemoChatService] = [:]
+
+    public init(
+        credentialStore: (any CredentialStore)? = nil,
+        cacheStore: (any AccountCacheStore)? = nil,
+        notificationDeliverer: (any NotificationDelivering)? = nil
+    ) {
+        self.credentialStore = credentialStore
+        self.cacheStore = cacheStore
+        self.notificationDeliverer = notificationDeliverer
+    }
+
+    public func setNotificationDeliverer(_ deliverer: (any NotificationDelivering)?) {
+        self.notificationDeliverer = deliverer
+    }
+
+    // MARK: - Computed
+
+    public var orderedWorkspaces: [AccountWorkspace] {
+        accountOrder.compactMap { workspaces[$0] }
+    }
+
+    public var selectedWorkspace: AccountWorkspace? {
+        guard let selectedAccountID else { return nil }
+        return workspaces[selectedAccountID]
+    }
+
+    public var totalUnreadCount: Int {
+        orderedWorkspaces.reduce(0) { $0 + $1.totalUnreadCount }
+    }
+
+    // MARK: - Account Management
+
+    @discardableResult
+    public func addAccount(
+        profile: AccountProfile,
+        service: any ChatService,
+        selectIfFirst: Bool = true,
+        useCache: Bool = true
+    ) -> AccountWorkspace {
+        let nextGeneration: SessionGeneration
+        if let previous = lastGenerationByAccountID[profile.id] {
+            nextGeneration = previous.next()
+        } else {
+            nextGeneration = SessionGeneration(1)
+        }
+        lastGenerationByAccountID[profile.id] = nextGeneration
+
+        let workspace = AccountWorkspace(
+            profile: profile,
+            sessionGeneration: nextGeneration,
+            service: service,
+            cacheStore: useCache ? cacheStore : nil,
+            isConversationFocused: { [weak self] key in
+                guard let self else { return false }
+                guard self.isWindowActive else { return false }
+                guard self.selectedAccountID == key.accountID else { return false }
+                return self.workspaces[key.accountID]?.selectedChatID == key.chatID
+            },
+            onAlert: { [weak self] alert in
+                guard let self else { return }
+                guard !self.alerts.contains(where: { $0.messageKey == alert.messageKey }) else { return }
+                self.alerts.insert(alert, at: 0)
+                self.notificationDeliverer?.post(alert: alert)
+            }
+        )
+
+        workspaces[profile.id] = workspace
+        if !accountOrder.contains(profile.id) {
+            accountOrder.append(profile.id)
+        }
+        if let demoService = service as? DemoChatService {
+            demoServices[profile.id] = demoService
+        }
+        if selectIfFirst && selectedAccountID == nil {
+            selectedAccountID = profile.id
+        }
+        return workspace
+    }
+
+    public func loadAll() async {
+        for workspace in orderedWorkspaces {
+            await workspace.loadInitial()
+        }
+    }
+
+    public func selectAccount(_ accountID: AccountID) {
+        guard workspaces[accountID] != nil else { return }
+        selectedAccountID = accountID
+        selectedWorkspace?.markFocusedConversationReadIfVisible()
+    }
+
+    public func selectAccount(at index: Int) {
+        guard index >= 0 && index < accountOrder.count else { return }
+        selectAccount(accountOrder[index])
+    }
+
+    public func setWindowActive(_ active: Bool) {
+        isWindowActive = active
+        if active {
+            selectedWorkspace?.markFocusedConversationReadIfVisible()
+        }
+    }
+
+    @discardableResult
+    public func openDestination(_ destination: Destination) -> Bool {
+        guard let workspace = workspaces[destination.accountID],
+              !workspace.isSignedOut,
+              workspace.sessionGeneration == destination.sessionGeneration,
+              workspace.conversation(for: destination.chatID) != nil
+        else {
+            return false
+        }
+
+        selectedAccountID = destination.accountID
+        workspace.selectConversation(
+            destination.chatID,
+            threadRootMessageID: destination.threadRootMessageID
+        )
+        if let targetMessageID = destination.targetMessageID {
+            let key = MessageKey(
+                accountID: destination.accountID,
+                chatID: destination.chatID,
+                messageID: targetMessageID
+            )
+            scrollTargetMessageKey = key
+            highlightedMessageKey = key
+            scrollTargetToken = UUID()
+        }
+        workspace.markFocusedConversationReadIfVisible()
+        return true
+    }
+
+    @discardableResult
+    public func handleNotificationPayload(_ userInfo: [AnyHashable: Any]) -> Bool {
+        guard let destination = DestinationNotificationCodec.decode(from: userInfo) else {
+            return false
+        }
+        return openDestination(destination)
+    }
+
+    @discardableResult
+    public func openAlert(_ alert: InAppAlert) -> Bool {
+        alerts.removeAll { $0.id == alert.id }
+        return openDestination(alert.destination)
+    }
+
+    public func dismissAlert(_ alertID: UUID) {
+        alerts.removeAll { $0.id == alertID }
+    }
+
+    public func removeAccount(_ accountID: AccountID) {
+        guard let workspace = workspaces.removeValue(forKey: accountID) else { return }
+        lastGenerationByAccountID[accountID] = workspace.sessionGeneration
+        workspace.signOut()
+        accountOrder.removeAll { $0 == accountID }
+        demoServices.removeValue(forKey: accountID)
+        alerts.removeAll { $0.destination.accountID == accountID }
+
+        try? credentialStore?.delete(for: accountID)
+        try? cacheStore?.delete(for: accountID)
+
+        if highlightedMessageKey?.accountID == accountID {
+            highlightedMessageKey = nil
+        }
+        if scrollTargetMessageKey?.accountID == accountID {
+            scrollTargetMessageKey = nil
+        }
+
+        if selectedAccountID == accountID {
+            selectedAccountID = accountOrder.first
+            selectedWorkspace?.markFocusedConversationReadIfVisible()
+        }
+    }
+
+    // MARK: - Unread Navigation
+
+    @discardableResult
+    public func navigateToUnread(
+        direction: UnreadNavigationDirection = .next,
+        crossAccount: Bool = true
+    ) -> Destination? {
+        guard !accountOrder.isEmpty else { return nil }
+
+        if let current = selectedWorkspace,
+           let nextChat = current.nextUnreadChatID(from: current.selectedChatID, direction: direction)
+        {
+            let destination = Destination(
+                accountID: current.accountID,
+                sessionGeneration: current.sessionGeneration,
+                chatID: nextChat
+            )
+            return openDestination(destination) ? destination : nil
+        }
+
+        guard crossAccount, accountOrder.count > 1 else { return nil }
+        let currentIndex = selectedAccountID.flatMap { accountOrder.firstIndex(of: $0) } ?? 0
+        let step = direction == .next ? 1 : -1
+
+        for offset in 1..<accountOrder.count {
+            let idx = ((currentIndex + offset * step) % accountOrder.count + accountOrder.count) % accountOrder.count
+            let candidateID = accountOrder[idx]
+            guard let workspace = workspaces[candidateID],
+                  let unreadChat = workspace.nextUnreadChatID(from: nil, direction: direction)
+            else {
+                continue
+            }
+            let destination = Destination(
+                accountID: workspace.accountID,
+                sessionGeneration: workspace.sessionGeneration,
+                chatID: unreadChat
+            )
+            if openDestination(destination) {
+                return destination
+            }
+        }
+        return nil
+    }
+
+    // MARK: - Local Message Search
+
+    public func searchMessages(
+        matching query: String,
+        scope: MessageSearchScope = .currentWorkspace,
+        limit: Int = 60
+    ) -> [MessageSearchResult] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+
+        switch scope {
+        case .currentWorkspace:
+            guard let workspace = selectedWorkspace else { return [] }
+            return workspace.searchMessages(matching: trimmed, limit: limit)
+
+        case .allWorkspaces:
+            var combined: [MessageSearchResult] = []
+            for workspace in orderedWorkspaces {
+                combined.append(contentsOf: workspace.searchMessages(matching: trimmed, limit: limit))
+            }
+            combined.sort { lhs, rhs in
+                if lhs.timestamp != rhs.timestamp {
+                    return lhs.timestamp > rhs.timestamp
+                }
+                return lhs.id.messageID.rawValue > rhs.id.messageID.rawValue
+            }
+            return combined.count > limit ? Array(combined.prefix(limit)) : combined
+        }
+    }
+
+    // MARK: - Meeting Handoff
+
+    public func meetingHandoffRequest(
+        for url: URL,
+        in conversation: Conversation,
+        workspace: AccountWorkspace
+    ) -> MeetingHandoffRequest? {
+        guard MeetingHandoff.isPermittedMeetingURL(url) else { return nil }
+        return MeetingHandoffRequest(
+            url: url,
+            accountID: workspace.accountID,
+            accountDisplayName: workspace.profile.displayName,
+            userDisplayName: workspace.profile.userDisplayName,
+            tenantName: workspace.profile.tenantName,
+            chatTitle: conversation.title
+        )
+    }
+
+    // MARK: - Quick Switcher (⌘K)
+
+    public func quickSwitchResults(matching query: String) -> [QuickSwitchItem] {
+        guard let workspace = selectedWorkspace, !workspace.isSignedOut else { return [] }
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        let items: [(rank: Int, index: Int, item: QuickSwitchItem)] = workspace.conversations.enumerated().compactMap { index, conversation in
+            let titleLower = conversation.title.lowercased()
+            let subtitleLower = (conversation.subtitle ?? "").lowercased()
+            let participantsLower = conversation.participants.joined(separator: " ").lowercased()
+
+            let rank: Int
+            if trimmed.isEmpty {
+                rank = 0
+            } else if titleLower.hasPrefix(trimmed) || titleLower.hasPrefix("#\(trimmed)") {
+                rank = 0
+            } else if titleLower.contains(trimmed) {
+                rank = 1
+            } else if subtitleLower.contains(trimmed) || participantsLower.contains(trimmed) {
+                rank = 2
+            } else {
+                return nil
+            }
+
+            let destination = Destination(
+                accountID: workspace.accountID,
+                sessionGeneration: workspace.sessionGeneration,
+                chatID: conversation.chatID
+            )
+            let item = QuickSwitchItem(
+                id: conversation.key,
+                destination: destination,
+                kind: conversation.kind,
+                title: conversation.title,
+                subtitle: conversation.subtitle,
+                unreadCount: conversation.unreadCount,
+                hasDraft: !workspace.draft(for: conversation.chatID).isEmpty,
+                accountName: workspace.profile.displayName
+            )
+            return (rank, index, item)
+        }
+
+        return items
+            .sorted { lhs, rhs in
+                if lhs.rank != rhs.rank { return lhs.rank < rhs.rank }
+                return lhs.index < rhs.index
+            }
+            .map(\.item)
+    }
+
+    // MARK: - Demo Helpers
+
+    public static func makeDemoCoordinator(
+        sameTenant: Bool = false,
+        credentialStore: (any CredentialStore)? = nil,
+        cacheStore: (any AccountCacheStore)? = nil,
+        notificationDeliverer: (any NotificationDelivering)? = nil
+    ) -> (coordinator: AppCoordinator, services: [AccountID: DemoChatService]) {
+        let pair = DemoFixtures.makeDemoPair(sameTenant: sameTenant)
+        return makeCoordinator(
+            from: [pair.cedar, pair.harbor],
+            credentialStore: credentialStore,
+            cacheStore: cacheStore,
+            notificationDeliverer: notificationDeliverer
+        )
+    }
+
+    public static func makeCoordinator(
+        from seeds: [AccountSeed],
+        credentialStore: (any CredentialStore)? = nil,
+        cacheStore: (any AccountCacheStore)? = nil,
+        notificationDeliverer: (any NotificationDelivering)? = nil
+    ) -> (coordinator: AppCoordinator, services: [AccountID: DemoChatService]) {
+        let coordinator = AppCoordinator(
+            credentialStore: credentialStore,
+            cacheStore: cacheStore,
+            notificationDeliverer: notificationDeliverer
+        )
+        var services: [AccountID: DemoChatService] = [:]
+        for seed in seeds {
+            let service = DemoChatService(seed: seed)
+            services[seed.profile.id] = service
+            coordinator.addAccount(profile: seed.profile, service: service)
+        }
+        return (coordinator, services)
+    }
+
+    public func injectDemoMessageIntoOtherAccount() async {
+        guard let targetID = accountOrder.first(where: { $0 != selectedAccountID }) ?? selectedAccountID,
+              let workspace = workspaces[targetID],
+              let service = demoServices[targetID]
+        else {
+            return
+        }
+        let targetChat = workspace.conversation(for: ChatID("general")) != nil
+            ? ChatID("general")
+            : (workspace.conversations.first?.chatID ?? ChatID("general"))
+        _ = await service.emitSyntheticIncomingMessage(
+            chatID: targetChat,
+            sessionGeneration: workspace.sessionGeneration
+        )
+    }
+
+    public func failNextSendOnceInSelectedAccount() async {
+        guard let selectedAccountID, let service = demoServices[selectedAccountID] else { return }
+        await service.setFailNextSendOnce(reason: "Simulated offline delivery failure — your draft was preserved.")
+    }
+
+    public func toggleAvailability(for accountID: AccountID) async {
+        guard let workspace = workspaces[accountID],
+              let service = demoServices[accountID]
+        else {
+            return
+        }
+        let currentlyUnavailable = await service.currentUnavailableState()
+        if currentlyUnavailable {
+            await service.setUnavailable(false, sessionGeneration: workspace.sessionGeneration)
+            await workspace.reconnect()
+        } else {
+            await service.setUnavailable(
+                true,
+                reason: "\(workspace.profile.displayName) is temporarily offline.",
+                sessionGeneration: workspace.sessionGeneration
+            )
+        }
+    }
+}
