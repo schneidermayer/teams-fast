@@ -29,14 +29,17 @@ struct TeamsLiteApp: App {
             accountRegistry: accountRegistry
         )
 
-        let pair = DemoFixtures.makeDemoPair()
-        for seed in [pair.cedar, pair.harbor] {
-            let service = DemoChatService(seed: seed)
-            coordinator.addAccount(profile: seed.profile, service: service, useCache: false)
-        }
+        let isDemoLaunch = CommandLine.arguments.contains("--demo")
+        let restored = isDemoLaunch ? [] : coordinator.restorePersistedAccounts()
 
-        if !CommandLine.arguments.contains("--demo") {
-            coordinator.restorePersistedAccounts()
+        if let firstRestored = restored.first {
+            coordinator.selectAccount(firstRestored.accountID)
+        } else {
+            let pair = DemoFixtures.makeDemoPair()
+            for seed in [pair.cedar, pair.harbor] {
+                let service = DemoChatService(seed: seed)
+                coordinator.addAccount(profile: seed.profile, service: service, useCache: false)
+            }
         }
 
         coordinator.setNotificationDeliverer(NativeNotificationBridge(coordinator: coordinator))

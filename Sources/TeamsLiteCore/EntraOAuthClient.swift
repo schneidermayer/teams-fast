@@ -182,7 +182,8 @@ public struct EntraOAuthClient: Sendable {
 
     public func authorizationURL(
         configuration: EntraOAuthConfiguration,
-        pkce: PKCEChallenge
+        pkce: PKCEChallenge,
+        loginHint: String? = nil
     ) throws -> URL {
         let clientID = configuration.clientID.trimmingCharacters(in: .whitespacesAndNewlines)
         let tenantID = configuration.tenantID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -194,7 +195,7 @@ public struct EntraOAuthClient: Sendable {
         components.scheme = "https"
         components.host = configuration.authorityHost
         components.path = "/\(tenantID)/oauth2/v2.0/authorize"
-        components.queryItems = [
+        var queryItems = [
             URLQueryItem(name: "client_id", value: clientID),
             URLQueryItem(name: "response_type", value: "code"),
             URLQueryItem(name: "redirect_uri", value: configuration.redirectURI.absoluteString),
@@ -205,6 +206,10 @@ public struct EntraOAuthClient: Sendable {
             URLQueryItem(name: "code_challenge_method", value: pkce.method),
             URLQueryItem(name: "prompt", value: "select_account"),
         ]
+        if let hint = loginHint?.trimmingCharacters(in: .whitespacesAndNewlines), !hint.isEmpty {
+            queryItems.append(URLQueryItem(name: "login_hint", value: hint))
+        }
+        components.queryItems = queryItems
 
         guard let url = components.url else {
             throw EntraOAuthError.invalidConfiguration("Failed to construct Entra authorization URL.")

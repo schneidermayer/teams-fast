@@ -46,6 +46,11 @@ struct EntraOAuthTests {
         #expect(query["state"] == "state-xyz")
         #expect(query["client_secret"] == nil)
         #expect(query["scope"] == "offline_access User.Read Chat.Read")
+        #expect(query["login_hint"] == nil)
+
+        let hintedURL = try client.authorizationURL(configuration: config, pkce: pkce, loginHint: "mina@northwind.example")
+        let hintedComponents = try #require(URLComponents(url: hintedURL, resolvingAgainstBaseURL: false))
+        #expect(hintedComponents.queryItems?.first(where: { $0.name == "login_hint" })?.value == "mina@northwind.example")
 
         let okCallback = URL(string: "teamslite://auth/callback?code=auth-code-99&state=state-xyz")!
         #expect(try client.parseCallbackURL(okCallback, expectedState: "state-xyz") == "auth-code-99")

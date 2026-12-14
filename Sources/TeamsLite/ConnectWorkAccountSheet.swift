@@ -12,8 +12,11 @@ struct ConnectWorkAccountSheet: View {
     let coordinator: AppCoordinator
     @Environment(\.dismiss) private var dismiss
 
+    @AppStorage("defaultEntraClientID") private var savedClientID: String = ""
+
     @State private var authMode: AuthMode = .pkce
     @State private var displayName: String = ""
+    @State private var loginHint: String = ""
     @State private var userDisplayName: String = ""
     @State private var tenantID: String = "organizations"
     @State private var clientID: String = ""
@@ -46,10 +49,12 @@ struct ConnectWorkAccountSheet: View {
 
             Form {
                 TextField("Workspace Label (e.g. Contoso)", text: $displayName)
-                if authMode == .manualToken {
+                if authMode == .pkce {
+                    TextField("Work Email (optional login hint)", text: $loginHint)
+                } else {
                     TextField("Your Display Name", text: $userDisplayName)
                 }
-                TextField("Tenant ID (GUID or \"organizations\")", text: $tenantID)
+                TextField("Tenant ID (GUID, domain, or \"organizations\")", text: $tenantID)
                 TextField("Entra App Client ID", text: $clientID)
                 if authMode == .manualToken {
                     SecureField("Delegated Graph Access Token", text: $accessToken)
@@ -94,6 +99,11 @@ struct ConnectWorkAccountSheet: View {
         }
         .padding(20)
         .frame(width: 500)
+        .onAppear {
+            if clientID.isEmpty, !savedClientID.isEmpty {
+                clientID = savedClientID
+            }
+        }
     }
 
     private var isFormValid: Bool {
@@ -126,7 +136,7 @@ struct ConnectWorkAccountSheet: View {
             case .pkce:
                 let config = EntraOAuthConfiguration(clientID: client, tenantID: tenant, scopes: scopes)
                 let pkce = try PKCEChallenge.generate()
-                let url = try oauth.authorizationURL(configuration: config, pkce: pkce)
+                let url = try oauth.authorizationURL(configuration: config, pkce: pkce, loginHint: loginHint)
                 let presenter = WebAuthSessionPresenter()
                 let callback = try await presenter.authenticate(
                     url: url,
@@ -155,6 +165,11 @@ struct ConnectWorkAccountSheet: View {
                 )
             }
 
+            let palette: [AccountBadgeTone] = [.cobalt, .amber, .plum, .pine]
+            let used = Set(coordinator.orderedWorkspaces.map(\.profile.badgeTone))
+            let badgeTone = palette.first { !used.contains($0) }
+                ?? palette[coordinator.orderedWorkspaces.count % palette.count]
+
             let profile = AccountProfile(
                 id: accountID,
                 displayName: label,
@@ -162,7 +177,7 @@ struct ConnectWorkAccountSheet: View {
                 userID: credentials.userID,
                 tenantID: credentials.tenantID,
                 tenantName: tenant,
-                badgeTone: .amber
+                badgeTone: badgeTone
             )
             let workspace = try coordinator.connectGraphAccount(
                 profile: profile,
@@ -170,6 +185,7 @@ struct ConnectWorkAccountSheet: View {
                 credentials: credentials,
                 oauthClient: oauth
             )
+            savedClientID = client
             Task { await workspace.loadInitial() }
             dismiss()
         } catch {
