@@ -1,6 +1,6 @@
 # Contributing to teams-lite
 
-Help us make everyday team chat fast and comfortable on a Mac. You can review a design, write a test or implement a small piece of the app. No live sign-in is needed.
+Help us make everyday team chat fast and comfortable on a Mac. Human contributors, designers, and AI-assisted or coding-agent pull requests are all welcome and encouraged. You can review a design, write a test, or implement a feature — no live sign-in is needed.
 
 ## Pick a starting point
 
@@ -14,10 +14,20 @@ Help us make everyday team chat fast and comfortable on a Mac. You can review a 
 
 Read the [implementation handoff](docs/HANDOFF.md) for the first milestone. Check [open issues](https://github.com/schneidermayer/teams-lite/issues) to avoid overlapping work. A small correction can go straight to a pull request. For a larger change, describe the user problem in an issue first so we can agree on the approach.
 
+## AI-assisted & agent contributions
+
+AI-assisted pull requests and autonomous coding-agent contributions are explicitly encouraged. Every PR is reviewed on merit, not on how it was drafted.
+
+To make agent-driven PRs fast to review and merge:
+- Read [`AGENTS.md`](AGENTS.md) first for project invariants (offline two-account demo by default, strict per-account isolation, zero third-party Swift package dependencies).
+- Run `swift test` and confirm all suites pass before opening the PR.
+- For UI changes, regenerate a fictional screenshot with `swift run teams-lite --snapshot docs/assets/demo-window.png` and verify it visually.
+- Keep diffs focused, idiomatic, and backed by tests using fictional data only.
+
 ## Send a change
 
 1. Fork the repo, clone your fork and create a topic branch from `main`.
-2. Keep the change focused. Use invented fixtures for screenshots and tests. Include the relevant build or test command once code exists.
+2. Keep the change focused. Use invented fixtures for screenshots and tests. Run `swift test` and include the verification output in the pull request.
 3. Open a pull request explaining what changed, how to try it, what you verified and what remains untested. For an interface change, include a demo screenshot or describe the keyboard flow.
 
 Please keep work messages, identifiers, private links, logs and credentials out of GitHub. Use [private reporting](SECURITY.md) for security issues.

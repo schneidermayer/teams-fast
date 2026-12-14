@@ -85,8 +85,9 @@ Measured on a release build (`swift run -c release teams-lite --benchmark --idle
 
 ## Build it with us
 
-We welcome first-time contributors, designers and anyone with a daily chat workflow to share. You can help without a Microsoft account.
+We welcome first-time contributors, designers, anyone with a daily chat workflow to share, and **AI-assisted pull requests and coding-agent contributions**. You can help without a Microsoft account.
 
+- [Read the agent guidelines](AGENTS.md) for project invariants and verification steps.
 - [Read the implementation handoff](docs/HANDOFF.md) for architecture and milestones.
 - [Read the Rust + UniFFI evaluation](docs/RUST_EVALUATION.md) for the backend boundary decision.
 - [Pick a contribution](CONTRIBUTING.md) or [suggest a workflow](https://github.com/schneidermayer/teams-lite/issues/new). Please use fictional examples.
