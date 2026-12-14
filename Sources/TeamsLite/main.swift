@@ -31,6 +31,9 @@ if session != nil || arguments.contains("--benchmark") {
     } else {
         BenchmarkRunner.run(idleSeconds: idle)
     }
+} else if arguments.contains("--export-icon") {
+    let outputPath = value(after: "--export-icon") ?? "AppIcon.png"
+    exit(AppIcon.writePNG(to: outputPath, size: 1024) ? 0 : 1)
 } else if arguments.contains("--snapshot") {
     let rawPath = value(after: "--snapshot")
     let outputPath = (rawPath != nil && !rawPath!.hasPrefix("--")) ? rawPath! : "docs/assets/demo-window.png"

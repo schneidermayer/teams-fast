@@ -9,14 +9,10 @@ struct TeamsTopBarView: View {
     var body: some View {
         HStack(spacing: 12) {
             HStack(spacing: 7) {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(TeamsPalette.brand)
+                Image(nsImage: AppIcon.image(size: 48, paddedForDock: false))
+                    .resizable()
+                    .interpolation(.high)
                     .frame(width: 24, height: 24)
-                    .overlay(
-                        Text("T")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(.white)
-                    )
                 Text("teams-lite")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.primary)

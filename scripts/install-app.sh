@@ -37,6 +37,17 @@ mkdir -p "$STAGE_APP/Contents/MacOS" "$STAGE_APP/Contents/Resources"
 cp "$BINARY_PATH" "$STAGE_APP/Contents/MacOS/${APP_NAME}"
 chmod +x "$STAGE_APP/Contents/MacOS/${APP_NAME}"
 
+ICON_PNG="$STAGE_DIR/AppIcon-1024.png"
+ICONSET_DIR="$STAGE_DIR/AppIcon.iconset"
+mkdir -p "$ICONSET_DIR"
+"$BINARY_PATH" --export-icon "$ICON_PNG"
+for px in 16 32 128 256 512; do
+    sips -z "$px" "$px" "$ICON_PNG" --out "$ICONSET_DIR/icon_${px}x${px}.png" >/dev/null
+    px2=$((px * 2))
+    sips -z "$px2" "$px2" "$ICON_PNG" --out "$ICONSET_DIR/icon_${px}x${px}@2x.png" >/dev/null
+done
+iconutil -c icns "$ICONSET_DIR" -o "$STAGE_APP/Contents/Resources/AppIcon.icns"
+
 cat > "$STAGE_APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -48,6 +59,8 @@ cat > "$STAGE_APP/Contents/Info.plist" <<EOF
     <string>${APP_NAME}</string>
     <key>CFBundleExecutable</key>
     <string>${APP_NAME}</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>${BUNDLE_ID}</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -101,6 +114,7 @@ fi
 mkdir -p "$INSTALL_DIR"
 rm -rf "$DEST_APP"
 mv "$STAGE_APP" "$DEST_APP"
+touch "$DEST_APP"
 
 open -g -a "$DEST_APP"
 echo "Installed and launched ${DEST_APP} (${APP_NAME} ${APP_VERSION})"
