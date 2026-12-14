@@ -17,6 +17,8 @@ public final class AccountWorkspace: Identifiable {
     public var draftsByChat: [ChatID: DraftState] = [:]
     public var scrollAnchorsByChat: [ChatID: ScrollAnchor] = [:]
     public private(set) var unseenBelowCountByChat: [ChatID: Int] = [:]
+    public private(set) var hasMoreMessagesByChat: [ChatID: Bool] = [:]
+    public private(set) var isLoadingOlderByChat: [ChatID: Bool] = [:]
     public private(set) var pendingSends: [PendingSend] = []
     public private(set) var lastErrorMessage: String?
     public private(set) var isLoaded: Bool = false
@@ -52,6 +54,18 @@ public final class AccountWorkspace: Identifiable {
     }
 
     // MARK: - Computed Helpers
+
+    public var isReadOnly: Bool {
+        service.isReadOnly
+    }
+
+    public func hasMoreMessages(for chatID: ChatID) -> Bool {
+        hasMoreMessagesByChat[chatID] ?? false
+    }
+
+    public func isLoadingOlderMessages(for chatID: ChatID) -> Bool {
+        isLoadingOlderByChat[chatID] ?? false
+    }
 
     public var totalUnreadCount: Int {
         conversations.reduce(0) { $0 + $1.unreadCount }
@@ -339,6 +353,7 @@ public final class AccountWorkspace: Identifiable {
                 let page = try await service.fetchMessages(for: destination, limit: 200)
                 guard !isSignedOut, sessionGeneration == targetGeneration else { return }
                 mergeLoadedMessages(page.messages, into: destination.chatID)
+                hasMoreMessagesByChat[destination.chatID] = page.hasMore
             }
 
             connectionState = .connected
@@ -353,6 +368,46 @@ public final class AccountWorkspace: Identifiable {
             applyServiceError(error)
         } catch {
             guard !isSignedOut, sessionGeneration == targetGeneration else { return }
+            lastErrorMessage = error.localizedDescription
+        }
+    }
+
+    public func hydrateFromCacheOnly() {
+        guard !isSignedOut else { return }
+        hydrateFromCacheIfAvailable(expectedGeneration: sessionGeneration)
+        if !conversations.isEmpty {
+            isLoaded = true
+        }
+    }
+
+    public func loadOlderMessages(for chatID: ChatID) async {
+        guard !isSignedOut else { return }
+        guard !(isLoadingOlderByChat[chatID] ?? false) else { return }
+        guard hasMoreMessagesByChat[chatID] == true else { return }
+
+        // Capture full destination and oldest loaded message BEFORE awaiting.
+        let destination = Destination(
+            accountID: accountID,
+            sessionGeneration: sessionGeneration,
+            chatID: chatID
+        )
+        let oldestMessageID = messagesByChat[chatID]?.first?.messageID
+        isLoadingOlderByChat[chatID] = true
+        defer { isLoadingOlderByChat[chatID] = false }
+
+        do {
+            let page = try await service.fetchMessages(for: destination, limit: 50, before: oldestMessageID)
+            guard !isSignedOut, sessionGeneration == destination.sessionGeneration else { return }
+            mergeLoadedMessages(page.messages, into: destination.chatID)
+            hasMoreMessagesByChat[destination.chatID] = page.hasMore
+            persistCacheIfConfigured()
+        } catch is CancellationError {
+            return
+        } catch let error as ChatServiceError {
+            guard !isSignedOut, sessionGeneration == destination.sessionGeneration else { return }
+            applyServiceError(error)
+        } catch {
+            guard !isSignedOut, sessionGeneration == destination.sessionGeneration else { return }
             lastErrorMessage = error.localizedDescription
         }
     }
@@ -632,6 +687,8 @@ public final class AccountWorkspace: Identifiable {
         draftsByChat.removeAll()
         scrollAnchorsByChat.removeAll()
         unseenBelowCountByChat.removeAll()
+        hasMoreMessagesByChat.removeAll()
+        isLoadingOlderByChat.removeAll()
         pendingSends.removeAll()
         seenEventIDsByChat.removeAll()
         seenMessageIDsByChat.removeAll()
@@ -775,6 +832,7 @@ public final class AccountWorkspace: Identifiable {
             let page = try await service.fetchMessages(for: destination, limit: 200)
             guard !isSignedOut, sessionGeneration == destination.sessionGeneration else { return }
             mergeLoadedMessages(page.messages, into: destination.chatID)
+            hasMoreMessagesByChat[destination.chatID] = page.hasMore
             markFocusedConversationReadIfVisible()
             persistCacheIfConfigured()
         } catch is CancellationError {

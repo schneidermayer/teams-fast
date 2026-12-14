@@ -1,6 +1,6 @@
 import Foundation
 
-public struct GraphClientConfiguration: Equatable, Sendable {
+public struct GraphClientConfiguration: Equatable, Sendable, Codable {
     public let clientID: String
     public let tenantID: String
     public let scopes: [String]
@@ -77,9 +77,12 @@ public actor GraphChatService: ChatService {
     public let profile: AccountProfile
     public let configuration: GraphClientConfiguration
 
+    public nonisolated var isReadOnly: Bool { !configuration.allowSend }
+
     private let tokenProvider: any GraphTokenProvider
     private let transport: any HTTPTransport
     private var cachedMessagesByChat: [ChatID: [ChatMessage]] = [:]
+    private var nextLinkByChat: [ChatID: URL] = [:]
 
     public init(
         profile: AccountProfile,
@@ -106,7 +109,10 @@ public actor GraphChatService: ChatService {
             .appendingPathComponent("me")
             .appendingPathComponent("chats")
         var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        components?.queryItems = [URLQueryItem(name: "$top", value: "50")]
+        components?.queryItems = [
+            URLQueryItem(name: "$top", value: "50"),
+            URLQueryItem(name: "$expand", value: "members"),
+        ]
         guard let requestURL = components?.url else {
             throw ChatServiceError.unavailable("Invalid Graph chats endpoint.")
         }
@@ -126,22 +132,56 @@ public actor GraphChatService: ChatService {
                 kind = .group
             }
 
+            let members = dto.members ?? []
+            let participants: [String] = members.compactMap { member in
+                let name = member.displayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                return name.isEmpty ? nil : name
+            }
+            let otherMembers: [String] = members.compactMap { member in
+                guard member.userId != profile.userID.rawValue else { return nil }
+                let name = member.displayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                return name.isEmpty ? nil : name
+            }
+
             let title: String
             if let topic = dto.topic?.trimmingCharacters(in: .whitespacesAndNewlines), !topic.isEmpty {
                 title = topic
+            } else if kind == .direct {
+                title = otherMembers.first ?? participants.first ?? "Direct Chat"
             } else {
-                title = kind == .direct ? "Direct Chat" : "Group Chat"
+                let displayNames = otherMembers.isEmpty ? participants : otherMembers
+                if displayNames.isEmpty {
+                    title = "Group Chat"
+                } else if displayNames.count <= 3 {
+                    title = displayNames.joined(separator: ", ")
+                } else {
+                    let prefix = displayNames.prefix(3).joined(separator: ", ")
+                    title = "\(prefix) +\(displayNames.count - 3)"
+                }
             }
 
-            let activityDate = parseISO8601(dto.lastUpdatedDateTime) ?? parseISO8601(dto.createdDateTime) ?? now
+            let updatedDate = parseISO8601(dto.lastUpdatedDateTime)
+            let createdDate = parseISO8601(dto.createdDateTime)
+            let activityDate = updatedDate ?? createdDate ?? now
+
+            let unreadCount: Int
+            if let updatedDate,
+               let lastReadDate = parseISO8601(dto.viewpoint?.lastMessageReadDateTime),
+               updatedDate > lastReadDate
+            {
+                unreadCount = 1
+            } else {
+                unreadCount = 0
+            }
+
             return Conversation(
                 key: ConversationKey(accountID: profile.id, chatID: ChatID(dto.id)),
                 kind: kind,
                 title: title,
                 subtitle: dto.chatType,
-                participants: [],
+                participants: participants,
                 lastActivityAt: activityDate,
-                unreadCount: 0,
+                unreadCount: unreadCount,
                 lastReadMessageID: nil
             )
         }
@@ -161,22 +201,42 @@ public actor GraphChatService: ChatService {
             throw ChatServiceError.unavailable("Account mismatch for Graph service.")
         }
 
-        let capped = max(1, min(limit, 50))
-        let url = configuration.baseURL
-            .appendingPathComponent("me")
-            .appendingPathComponent("chats")
-            .appendingPathComponent(destination.chatID.rawValue)
-            .appendingPathComponent("messages")
-        var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        components?.queryItems = [URLQueryItem(name: "$top", value: String(capped))]
-        guard let requestURL = components?.url else {
-            throw ChatServiceError.unavailable("Invalid Graph messages endpoint.")
+        let requestURL: URL
+        if messageID != nil {
+            guard let nextLink = nextLinkByChat[destination.chatID] else {
+                return MessagePage(
+                    conversationKey: destination.conversationKey,
+                    messages: [],
+                    hasMore: false
+                )
+            }
+            guard isTrustedGraphURL(nextLink) else {
+                nextLinkByChat.removeValue(forKey: destination.chatID)
+                throw ChatServiceError.unavailable("Rejected untrusted Graph pagination link.")
+            }
+            requestURL = nextLink
+        } else {
+            let capped = max(1, min(limit, 50))
+            let url = configuration.baseURL
+                .appendingPathComponent("me")
+                .appendingPathComponent("chats")
+                .appendingPathComponent(destination.chatID.rawValue)
+                .appendingPathComponent("messages")
+            var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            components?.queryItems = [URLQueryItem(name: "$top", value: String(capped))]
+            guard let builtURL = components?.url else {
+                throw ChatServiceError.unavailable("Invalid Graph messages endpoint.")
+            }
+            requestURL = builtURL
         }
 
         let data = try await performGET(url: requestURL)
         let response = try decode(GraphListResponse<GraphChatMessageDTO>.self, from: data)
 
         var parsed: [ChatMessage] = response.value.compactMap { dto in
+            if dto.messageType?.lowercased() == "systemeventmessage" {
+                return nil
+            }
             let rawContent = dto.body?.content ?? ""
             let plainText: String
             if dto.body?.contentType?.lowercased() == "html" {
@@ -206,21 +266,28 @@ public actor GraphChatService: ChatService {
         }
 
         parsed.sort { $0.timestamp < $1.timestamp }
-        cachedMessagesByChat[destination.chatID] = parsed
 
-        if let messageID, let idx = parsed.firstIndex(where: { $0.messageID == messageID }) {
-            let older = Array(parsed[..<idx])
-            return MessagePage(
-                conversationKey: destination.conversationKey,
-                messages: older,
-                hasMore: response.nextLink != nil
-            )
+        if let rawNextLink = response.nextLink,
+           let nextURL = URL(string: rawNextLink),
+           isTrustedGraphURL(nextURL)
+        {
+            nextLinkByChat[destination.chatID] = nextURL
+        } else {
+            nextLinkByChat.removeValue(forKey: destination.chatID)
         }
+
+        var merged = cachedMessagesByChat[destination.chatID] ?? []
+        var seen = Set(merged.map(\.messageID))
+        for msg in parsed where seen.insert(msg.messageID).inserted {
+            merged.append(msg)
+        }
+        merged.sort { $0.timestamp < $1.timestamp }
+        cachedMessagesByChat[destination.chatID] = merged
 
         return MessagePage(
             conversationKey: destination.conversationKey,
             messages: parsed,
-            hasMore: response.nextLink != nil
+            hasMore: nextLinkByChat[destination.chatID] != nil
         )
     }
 
@@ -342,11 +409,27 @@ public actor GraphChatService: ChatService {
         return standard.date(from: value)
     }
 
+    private func isTrustedGraphURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https",
+              let host = url.host?.lowercased(),
+              let expectedHost = configuration.baseURL.host?.lowercased()
+        else {
+            return false
+        }
+        return host == expectedHost
+    }
+
     public static func stripHTML(_ html: String) -> String {
+        var normalized = html
+        let lineBreakTags = ["<br>", "<br/>", "<br />", "</p>", "</div>", "</li>"]
+        for tag in lineBreakTags {
+            normalized = normalized.replacingOccurrences(of: tag, with: "\n", options: .caseInsensitive)
+        }
+
         var result = ""
-        result.reserveCapacity(html.count)
+        result.reserveCapacity(normalized.count)
         var insideTag = false
-        for char in html {
+        for char in normalized {
             if char == "<" {
                 insideTag = true
             } else if char == ">" {
@@ -367,9 +450,11 @@ public actor GraphChatService: ChatService {
         for (entity, replacement) in entities {
             result = result.replacingOccurrences(of: entity, with: replacement)
         }
-        return result
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        result = result.replacingOccurrences(of: "\r\n", with: "\n")
+        while result.contains("\n\n\n") {
+            result = result.replacingOccurrences(of: "\n\n\n", with: "\n\n")
+        }
+        return result.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
@@ -391,10 +476,22 @@ private struct GraphChatDTO: Decodable {
     let chatType: String?
     let createdDateTime: String?
     let lastUpdatedDateTime: String?
+    let members: [GraphChatMemberDTO]?
+    let viewpoint: GraphChatViewpointDTO?
+}
+
+private struct GraphChatMemberDTO: Decodable {
+    let displayName: String?
+    let userId: String?
+}
+
+private struct GraphChatViewpointDTO: Decodable {
+    let lastMessageReadDateTime: String?
 }
 
 private struct GraphChatMessageDTO: Decodable {
     let id: String
+    let messageType: String?
     let replyToId: String?
     let createdDateTime: String?
     let from: GraphFromDTO?

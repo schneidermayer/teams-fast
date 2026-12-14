@@ -153,6 +153,8 @@ struct NativeTimelineView: NSViewRepresentable {
 
             let switchedConversation = (self.accountID != workspace.accountID || self.chatID != conversation.chatID)
             let previousRowCount = self.snapshot.rows.count
+            let previousFirstMessageID = self.snapshot.rows.first?.message.messageID
+            let previousDocHeight = tableView?.frame.height ?? 0
             let revisionChanged = self.lastRevision != timelineRevision
             let replyHighlightChanged = self.activeReplyRootID != activeReplyRootID || self.highlightedMessageKey != highlightedMessageKey
             let newScrollTarget = (self.lastScrollTargetToken != scrollTargetToken)
@@ -218,7 +220,14 @@ struct NativeTimelineView: NSViewRepresentable {
                 isProgrammaticScroll = true
                 tableView.reloadData()
                 if snapshot.rows.count > previousRowCount {
-                    if wasAtBottom {
+                    let didPrependOlder = previousFirstMessageID != nil &&
+                        snapshot.rows.first?.message.messageID != previousFirstMessageID
+                    if didPrependOlder, let scrollView {
+                        tableView.layoutSubtreeIfNeeded()
+                        let deltaHeight = max(0, tableView.frame.height - previousDocHeight)
+                        scrollView.contentView.scroll(to: NSPoint(x: 0, y: savedOriginY + deltaHeight))
+                        scrollView.reflectScrolledClipView(scrollView.contentView)
+                    } else if wasAtBottom {
                         scrollToBottomRow()
                     } else if let scrollView {
                         // Preserve exact reading position without moving viewport.

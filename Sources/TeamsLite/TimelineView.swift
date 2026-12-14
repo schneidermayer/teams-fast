@@ -22,6 +22,11 @@ struct TimelineView: View {
             }
 
             if let conversation = workspace.selectedConversation {
+                if workspace.hasMoreMessages(for: conversation.chatID) {
+                    loadOlderBar(for: conversation.chatID)
+                    Divider()
+                }
+
                 ZStack(alignment: .bottomTrailing) {
                     NativeTimelineView(
                         workspace: workspace,
@@ -208,6 +213,35 @@ struct TimelineView: View {
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
+    private func loadOlderBar(for chatID: ChatID) -> some View {
+        let isLoading = workspace.isLoadingOlderMessages(for: chatID)
+        return HStack(spacing: 8) {
+            Spacer()
+            if isLoading {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Loading older messages…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Button {
+                    Task { @MainActor in
+                        await workspace.loadOlderMessages(for: chatID)
+                    }
+                } label: {
+                    Label("Load older messages", systemImage: "clock.arrow.circlepath")
+                        .font(.caption)
+                        .fontWeight(.medium)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Load older messages")
+            }
+            Spacer()
+        }
+        .padding(.vertical, 6)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
     private func unavailableBanner(reason: String) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "wifi.exclamationmark")
@@ -218,7 +252,7 @@ struct TimelineView: View {
             Spacer()
             Button("Reconnect") {
                 Task { @MainActor in
-                    await coordinator.toggleAvailability(for: workspace.accountID)
+                    await coordinator.reconnectAccount(workspace.accountID)
                 }
             }
             .buttonStyle(.borderedProminent)

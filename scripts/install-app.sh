@@ -60,6 +60,19 @@ cat > "$STAGE_APP/Contents/Info.plist" <<EOF
     <string>${APP_VERSION}</string>
     <key>CFBundleVersion</key>
     <string>${COMMITS_SINCE}</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>CFBundleURLName</key>
+            <string>${BUNDLE_ID}.oauth</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>teamslite</string>
+            </array>
+        </dict>
+    </array>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>

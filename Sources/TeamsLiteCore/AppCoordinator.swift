@@ -19,6 +19,7 @@ public final class AppCoordinator {
 
     @ObservationIgnored public let credentialStore: (any CredentialStore)?
     @ObservationIgnored public let cacheStore: (any AccountCacheStore)?
+    @ObservationIgnored public let accountRegistry: (any AccountRegistryStore)?
     @ObservationIgnored private var notificationDeliverer: (any NotificationDelivering)?
     @ObservationIgnored private var lastGenerationByAccountID: [AccountID: SessionGeneration] = [:]
     @ObservationIgnored private var demoServices: [AccountID: DemoChatService] = [:]
@@ -26,10 +27,12 @@ public final class AppCoordinator {
     public init(
         credentialStore: (any CredentialStore)? = nil,
         cacheStore: (any AccountCacheStore)? = nil,
+        accountRegistry: (any AccountRegistryStore)? = nil,
         notificationDeliverer: (any NotificationDelivering)? = nil
     ) {
         self.credentialStore = credentialStore
         self.cacheStore = cacheStore
+        self.accountRegistry = accountRegistry
         self.notificationDeliverer = notificationDeliverer
     }
 
@@ -99,6 +102,96 @@ public final class AppCoordinator {
             selectedAccountID = profile.id
         }
         return workspace
+    }
+
+    public func isDemoAccount(_ accountID: AccountID) -> Bool {
+        demoServices[accountID] != nil
+    }
+
+    @discardableResult
+    public func connectGraphAccount(
+        profile: AccountProfile,
+        configuration: GraphClientConfiguration,
+        credentials: StoredAccountCredentials,
+        transport: any HTTPTransport = URLSessionHTTPTransport(),
+        oauthClient: EntraOAuthClient = EntraOAuthClient()
+    ) throws -> AccountWorkspace {
+        let store: any CredentialStore = credentialStore ?? InMemoryCredentialStore()
+        try store.save(credentials)
+
+        let record = PersistedAccountRecord(
+            profile: profile,
+            configuration: configuration,
+            addedAt: Date()
+        )
+        try accountRegistry?.upsert(record)
+
+        let oauthConfig = EntraOAuthConfiguration(
+            clientID: configuration.clientID,
+            tenantID: configuration.tenantID,
+            scopes: configuration.scopes,
+            graphBaseURL: configuration.baseURL
+        )
+        let tokenProvider = RefreshingGraphTokenProvider(
+            store: store,
+            configuration: oauthConfig,
+            oauthClient: oauthClient
+        )
+        let service = GraphChatService(
+            profile: profile,
+            configuration: configuration,
+            tokenProvider: tokenProvider,
+            transport: transport
+        )
+        let workspace = addAccount(profile: profile, service: service, selectIfFirst: false, useCache: true)
+        selectAccount(workspace.accountID)
+        return workspace
+    }
+
+    @discardableResult
+    public func restorePersistedAccounts(
+        transport: any HTTPTransport = URLSessionHTTPTransport(),
+        oauthClient: EntraOAuthClient = EntraOAuthClient()
+    ) -> [AccountWorkspace] {
+        guard let accountRegistry,
+              let store = credentialStore,
+              let records = try? accountRegistry.loadAll()
+        else {
+            return []
+        }
+
+        var restored: [AccountWorkspace] = []
+        for record in records {
+            guard workspaces[record.id] == nil else { continue }
+            guard (try? store.load(for: record.id)) != nil else { continue }
+
+            let oauthConfig = EntraOAuthConfiguration(
+                clientID: record.configuration.clientID,
+                tenantID: record.configuration.tenantID,
+                scopes: record.configuration.scopes,
+                graphBaseURL: record.configuration.baseURL
+            )
+            let tokenProvider = RefreshingGraphTokenProvider(
+                store: store,
+                configuration: oauthConfig,
+                oauthClient: oauthClient
+            )
+            let service = GraphChatService(
+                profile: record.profile,
+                configuration: record.configuration,
+                tokenProvider: tokenProvider,
+                transport: transport
+            )
+            let workspace = addAccount(
+                profile: record.profile,
+                service: service,
+                selectIfFirst: false,
+                useCache: true
+            )
+            workspace.hydrateFromCacheOnly()
+            restored.append(workspace)
+        }
+        return restored
     }
 
     public func loadAll() async {
@@ -182,6 +275,7 @@ public final class AppCoordinator {
 
         try? credentialStore?.delete(for: accountID)
         try? cacheStore?.delete(for: accountID)
+        try? accountRegistry?.delete(accountID: accountID)
 
         if highlightedMessageKey?.accountID == accountID {
             highlightedMessageKey = nil
@@ -394,6 +488,14 @@ public final class AppCoordinator {
     public func failNextSendOnceInSelectedAccount() async {
         guard let selectedAccountID, let service = demoServices[selectedAccountID] else { return }
         await service.setFailNextSendOnce(reason: "Simulated offline delivery failure — your draft was preserved.")
+    }
+
+    public func reconnectAccount(_ accountID: AccountID) async {
+        if demoServices[accountID] != nil {
+            await toggleAvailability(for: accountID)
+        } else if let workspace = workspaces[accountID] {
+            await workspace.refresh()
+        }
     }
 
     public func toggleAvailability(for accountID: AccountID) async {

@@ -41,6 +41,16 @@ struct ComposerView: View {
                     .fontWeight(.medium)
                     .foregroundStyle(.secondary)
 
+                if workspace.isReadOnly {
+                    Text("Read-only (Chat.Read)")
+                        .font(.caption2)
+                        .fontWeight(.medium)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color.primary.opacity(0.08), in: Capsule())
+                }
+
                 if let rootID = draft.replyingToMessageID,
                    let parent = workspace.messages(for: chatID).first(where: { $0.messageID == rootID })
                 {
@@ -78,7 +88,9 @@ struct ComposerView: View {
 
             HStack(alignment: .bottom, spacing: 8) {
                 TextField(
-                    draft.replyingToMessageID == nil ? "Write a message…" : "Reply in thread…",
+                    workspace.isReadOnly
+                        ? "Read-only preview — sending disabled"
+                        : (draft.replyingToMessageID == nil ? "Write a message…" : "Reply in thread…"),
                     text: draftTextBinding,
                     axis: .vertical
                 )
@@ -106,7 +118,7 @@ struct ComposerView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(toneColor)
-                .disabled(draft.isEmpty || !workspace.connectionState.isConnected)
+                .disabled(draft.isEmpty || !workspace.connectionState.isConnected || workspace.isReadOnly)
                 .accessibilityLabel("Send message as \(workspace.profile.userDisplayName) in \(workspace.profile.displayName)")
             }
         }
@@ -123,6 +135,7 @@ struct ComposerView: View {
     }
 
     private func submit() {
+        guard !workspace.isReadOnly else { return }
         _ = workspace.sendDraft(for: chatID)
     }
 }

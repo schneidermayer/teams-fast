@@ -207,4 +207,193 @@ struct GraphChatServiceTests {
         await w1.refresh()
         #expect(transport.recordedRequests().count > countAfterLoad)
     }
+
+    @Test("Expands members for 1:1 and untitled group titles, infers unread via viewpoint, and filters system events")
+    func graphMembersExpansionViewpointAndHTMLNewlines() async throws {
+        let store = InMemoryCredentialStore()
+        let profile = makeProfile(id: "acct-graph-members", name: "Contoso", userID: "u-self", tenantID: "t-c")
+        try store.save(StoredAccountCredentials(
+            accountID: profile.id,
+            tenantID: profile.tenantID,
+            userID: profile.userID,
+            accessToken: "tok-members"
+        ))
+
+        let transport = OAuthMockHTTPTransportForGraph { request in
+            let url = try #require(request.url)
+            let query = url.query ?? ""
+            let json: String
+            if url.path.hasSuffix("/me/chats") {
+                #expect(query.contains("$expand=members"))
+                json = """
+                {
+                  "value": [
+                    {
+                      "id": "chat-dm",
+                      "topic": null,
+                      "chatType": "oneOnOne",
+                      "lastUpdatedDateTime": "2026-12-14T10:00:00Z",
+                      "viewpoint": { "lastMessageReadDateTime": "2026-12-14T09:00:00Z" },
+                      "members": [
+                        { "displayName": "Contoso User", "userId": "u-self" },
+                        { "displayName": "Clara Weiss", "userId": "u-clara" }
+                      ]
+                    },
+                    {
+                      "id": "chat-group",
+                      "topic": "",
+                      "chatType": "group",
+                      "lastUpdatedDateTime": "2026-12-14T08:00:00Z",
+                      "viewpoint": { "lastMessageReadDateTime": "2026-12-14T09:00:00Z" },
+                      "members": [
+                        { "displayName": "Contoso User", "userId": "u-self" },
+                        { "displayName": "Amina", "userId": "u-a" },
+                        { "displayName": "Ben", "userId": "u-b" }
+                      ]
+                    }
+                  ]
+                }
+                """
+            } else {
+                json = """
+                {
+                  "value": [
+                    {
+                      "id": "sys-1",
+                      "messageType": "systemEventMessage",
+                      "createdDateTime": "2026-12-14T09:50:00Z",
+                      "body": { "contentType": "html", "content": "<systemEventMessage/>" }
+                    },
+                    {
+                      "id": "m-html",
+                      "messageType": "message",
+                      "createdDateTime": "2026-12-14T09:55:00Z",
+                      "from": { "user": { "id": "u-clara", "displayName": "Clara Weiss" } },
+                      "body": { "contentType": "html", "content": "<p>First line</p><p>Second line<br/>Third line</p>" }
+                    }
+                  ]
+                }
+                """
+            }
+            return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+
+        let service = GraphChatService(
+            profile: profile,
+            configuration: GraphClientConfiguration(clientID: "c", tenantID: "t-c"),
+            tokenProvider: CredentialStoreTokenProvider(store: store),
+            transport: transport
+        )
+
+        #expect(service.isReadOnly == true)
+
+        let chats = try await service.listConversations(accountID: profile.id, sessionGeneration: SessionGeneration(1))
+        #expect(chats.count == 2)
+
+        let dm = try #require(chats.first(where: { $0.chatID == ChatID("chat-dm") }))
+        #expect(dm.title == "Clara Weiss")
+        #expect(dm.participants == ["Contoso User", "Clara Weiss"])
+        #expect(dm.unreadCount == 1)
+
+        let group = try #require(chats.first(where: { $0.chatID == ChatID("chat-group") }))
+        #expect(group.title == "Amina, Ben")
+        #expect(group.unreadCount == 0)
+
+        let dest = Destination(accountID: profile.id, sessionGeneration: SessionGeneration(1), chatID: ChatID("chat-dm"))
+        let page = try await service.fetchMessages(for: dest, limit: 20)
+        #expect(page.messages.count == 1)
+        #expect(page.messages.first?.body == "First line\nSecond line\nThird line")
+    }
+
+    @Test("Follows trusted @odata.nextLink for older pages and rejects untrusted pagination hosts")
+    func graphPaginationAndNextLinkHostValidation() async throws {
+        let store = InMemoryCredentialStore()
+        let profile = makeProfile(id: "acct-graph-page", name: "PageOrg", userID: "u-p", tenantID: "t-p")
+        try store.save(StoredAccountCredentials(
+            accountID: profile.id,
+            tenantID: profile.tenantID,
+            userID: profile.userID,
+            accessToken: "tok-page"
+        ))
+
+        let transport = OAuthMockHTTPTransportForGraph { request in
+            let url = try #require(request.url)
+            let query = url.query ?? ""
+            let json: String
+            if query.contains("skiptoken=page2") {
+                // Page 2 returns an untrusted host nextLink, which must be discarded.
+                json = """
+                {
+                  "value": [
+                    {
+                      "id": "m-old",
+                      "createdDateTime": "2026-12-14T08:00:00Z",
+                      "from": { "user": { "id": "u-2", "displayName": "Peer" } },
+                      "body": { "contentType": "text", "content": "Older message" }
+                    }
+                  ],
+                  "@odata.nextLink": "https://evil.example.com/steal-token"
+                }
+                """
+            } else {
+                json = """
+                {
+                  "value": [
+                    {
+                      "id": "m-new",
+                      "createdDateTime": "2026-12-14T09:00:00Z",
+                      "from": { "user": { "id": "u-2", "displayName": "Peer" } },
+                      "body": { "contentType": "text", "content": "Newer message" }
+                    }
+                  ],
+                  "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/chats/chat-p/messages?skiptoken=page2"
+                }
+                """
+            }
+            return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+
+        let service = GraphChatService(
+            profile: profile,
+            configuration: GraphClientConfiguration(clientID: "c", tenantID: "t-p", allowSend: true),
+            tokenProvider: CredentialStoreTokenProvider(store: store),
+            transport: transport
+        )
+        #expect(service.isReadOnly == false)
+
+        let dest = Destination(accountID: profile.id, sessionGeneration: SessionGeneration(1), chatID: ChatID("chat-p"))
+        let firstPage = try await service.fetchMessages(for: dest, limit: 20)
+        #expect(firstPage.hasMore == true)
+        #expect(firstPage.messages.map(\.messageID) == [MessageID("m-new")])
+
+        let secondPage = try await service.fetchMessages(for: dest, limit: 20, before: MessageID("m-new"))
+        #expect(secondPage.messages.map(\.messageID) == [MessageID("m-old")])
+        // Untrusted nextLink was rejected, so hasMore is false and evil.example.com is never contacted.
+        #expect(secondPage.hasMore == false)
+        #expect(transport.recordedRequests().allSatisfy { $0.url?.host == "graph.microsoft.com" })
+    }
+}
+
+private final class OAuthMockHTTPTransportForGraph: HTTPTransport, Sendable {
+    private struct State {
+        var handler: @Sendable (URLRequest) throws -> (Data, HTTPURLResponse)
+        var requests: [URLRequest] = []
+    }
+
+    private let state: OSAllocatedUnfairLock<State>
+
+    init(handler: @escaping @Sendable (URLRequest) throws -> (Data, HTTPURLResponse)) {
+        self.state = OSAllocatedUnfairLock(initialState: State(handler: handler))
+    }
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        try state.withLock { s in
+            s.requests.append(request)
+            return try s.handler(request)
+        }
+    }
+
+    func recordedRequests() -> [URLRequest] {
+        state.withLock { $0.requests }
+    }
 }

@@ -2,7 +2,7 @@
 
 Reviewed on 14 December 2026
 
-teams-lite currently has no service integration. These notes identify engineering decisions and questions for counsel. Legal clearance remains open. The [MIT license](../LICENSE) covers the project code. Rights to use an online service, its data and its branding are separate.
+teams-lite runs completely offline by default with two invented demo workspaces (Cedar and Harbor). It includes an opt-in, zero-dependency Microsoft Entra OAuth 2.0 + PKCE sign-in and read-only Microsoft Graph preview (`Chat.Read`, manual refresh only, macOS Keychain token storage, `teamslite://auth/callback` redirect, and zero background polling) behind an explicit preview sheet. Legal and tenant clearance remain open before enabling live sign-in in production. The [MIT license](../LICENSE) covers the project code. Rights to use an online service, its data and its branding are separate.
 
 ## Is the proposed use permitted?
 
@@ -14,7 +14,7 @@ Use invented fixtures for performance testing. Section 3(b)(9) restricts using t
 
 ## Candidate path if authorized
 
-1. Use a project-owned [desktop app registration](https://learn.microsoft.com/en-us/entra/identity-platform/scenario-desktop-app-registration) and delegated sign-in through MSAL for macOS. Register for the appropriate organizational audience. Respect each tenant's consent and device policies. Never ship a client secret or present the app as another client.
+1. Use a project-owned [desktop app registration](https://learn.microsoft.com/en-us/entra/identity-platform/scenario-desktop-app-registration) with redirect URI `teamslite://auth/callback` and delegated OAuth 2.0 + PKCE sign-in (`ASWebAuthenticationSession`, `EntraOAuthClient`, refresh-token renewal in Keychain). Register for the appropriate organizational audience. Respect each tenant's consent and device policies. Never ship a client secret or present the app as another client.
 2. Start with one permitted work or school test account, then two. Request the least access needed for the action being tested. Each account needs its own consent and session. Personal accounts are outside this first evaluation.
 3. Refresh on explicit user action initially. Microsoft's [Teams polling requirements](https://learn.microsoft.com/en-us/graph/api/resources/teams-api-overview?view=graph-rest-1.0#polling-requirements) generally limit automated change checks for a resource to once a day. Avoid a repeating refresh timer. Follow [throttling guidance](https://learn.microsoft.com/en-us/graph/throttling).
 4. Evaluate [change notifications for chat messages](https://learn.microsoft.com/en-us/graph/teams-changenotifications-chatMessage) separately. [Webhook delivery](https://learn.microsoft.com/en-us/graph/change-notifications-delivery-webhooks) needs a public HTTPS receiver. A relay would introduce a service operator and a new data flow. Review payload minimization, subscription renewal, validation, cost and privacy before promising background alerts. The offline demo simulates delivery.

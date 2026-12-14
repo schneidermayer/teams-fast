@@ -4,7 +4,7 @@
 
 teams-lite is a lightweight native macOS chat app in development for use with Microsoft Teams. Chats open quickly, long threads scroll smoothly via AppKit `NSTableView` cell reuse, reading position stays anchored when new messages arrive, and the app stays quiet when you’re away.
 
-**Status — offline two-account demo + opt-in read-only Graph preview.** Launching `teams-lite` runs completely offline by default with two fictional accounts (Cedar and Harbor). An opt-in read-only Microsoft Graph adapter (`Chat.Read`, manual refresh only, macOS Keychain token storage) is included behind an explicit preview sheet pending legal and tenant clearance (see [docs/INTEGRATION.md](docs/INTEGRATION.md)).
+**Status — offline two-account demo + opt-in Microsoft Graph preview.** Launching `teams-lite` runs completely offline by default with two fictional accounts (Cedar and Harbor). An opt-in read-only Microsoft Graph adapter with zero-dependency Microsoft Entra OAuth 2.0 + PKCE sign-in (`ASWebAuthenticationSession`, `Chat.Read`, automatic refresh-token renewal in macOS Keychain, manual refresh only, zero background polling) is included behind an explicit preview sheet pending legal and tenant clearance (see [docs/INTEGRATION.md](docs/INTEGRATION.md)).
 
 ![teams-lite offline demo window](docs/assets/demo-window.png)
 
@@ -36,9 +36,9 @@ swift run -c release teams-lite --benchmark --idle-seconds 60
 - **Reactions.** Toggle emoji reactions on messages and thread replies with optimistic updates, rollback on failure, per-account isolation, and deduplicated event handling.
 - **Unread keyboard navigation (`⌥⌘↓` / `⌥⌘↑`).** Step deterministically through unread conversations in sidebar order and across workspaces, plus `⇧⌘R` to mark read.
 - **Quick switcher (`⌘K`).** Filter local conversations by name, open with **Return**, and restore previous focus with **Escape**.
-- **Per-account local cache & macOS Keychain credentials.** `FileAccountCacheStore` isolates accounts in SHA-256 hashed `0700` directories with `0600` files, enforces age/count retention policies, and deletes cached data on sign-out or account removal. `KeychainCredentialStore` keeps tokens in the macOS Keychain and removes them on account removal.
+- **Per-account local cache, persisted accounts & macOS Keychain credentials.** `FileAccountCacheStore` isolates accounts in SHA-256 hashed `0700` directories with `0600` files, enforces age/count retention policies, and deletes cached data on sign-out or account removal. `FileAccountRegistryStore` remembers connected live workspaces across launches (hydrating from local cache with zero startup network requests), while `KeychainCredentialStore` keeps access/refresh tokens strictly in the macOS Keychain and removes everything atomically on account removal.
 - **Native notification routing & meeting browser handoff.** Native macOS notification clicks (when bundled as `.app`) and in-app alerts both route through the same generation-checked `Destination` type. HTTPS Teams meeting links show an explicit account-labeled browser handoff confirmation (`Open meeting in browser · Cedar`).
-- **Opt-in read-only Microsoft Graph adapter.** `GraphChatService` supports `Chat.ReadBasic` / `Chat.Read` with manual refresh (`⌘R`), `429` + `Retry-After` handling, HTML-to-plain-text decoding, zero hardcoded app IDs/secrets, and zero background polling timers.
+- **Opt-in Microsoft Graph adapter with PKCE sign-in & pagination.** `EntraOAuthClient` + `RefreshingGraphTokenProvider` implement zero-dependency RFC 7636 PKCE sign-in (`teamslite://auth/callback`), `/me` identity verification, and automatic refresh-token renewal without a client secret. `GraphChatService` supports `$expand=members` title resolution, `viewpoint` unread inference, host-validated `@odata.nextLink` message history pagination (with viewport-preserving `"Load older messages"` UI), `429` + `Retry-After` handling, multi-line HTML-to-plain-text decoding, read-only composer mode by default, and zero background polling timers.
 
 ## Keyboard shortcuts
 
@@ -55,7 +55,7 @@ swift run -c release teams-lite --benchmark --idle-seconds 60
 
 ## Test coverage
 
-30 tests across 10 suites verify isolation, routing, drafts, in-flight sends, reactions, search, unread navigation, reading position, cache retention/deletion, credentials, notifications, meeting handoff, and the mocked read-only Graph adapter:
+41 tests across 13 suites verify isolation, routing, drafts, in-flight sends, reactions, search, unread navigation, reading position, cache retention/deletion, credentials, notifications, meeting handoff, Entra OAuth 2.0 + PKCE token refresh, history pagination, account persistence, and the mocked Microsoft Graph adapter:
 
 - [`AccountIsolationTests.swift`](Tests/TeamsLiteCoreTests/AccountIsolationTests.swift)
 - [`NavigationAndDraftTests.swift`](Tests/TeamsLiteCoreTests/NavigationAndDraftTests.swift)
@@ -67,6 +67,9 @@ swift run -c release teams-lite --benchmark --idle-seconds 60
 - [`AccountCacheTests.swift`](Tests/TeamsLiteCoreTests/AccountCacheTests.swift)
 - [`NotificationAndHandoffTests.swift`](Tests/TeamsLiteCoreTests/NotificationAndHandoffTests.swift)
 - [`GraphChatServiceTests.swift`](Tests/TeamsLiteCoreTests/GraphChatServiceTests.swift)
+- [`EntraOAuthTests.swift`](Tests/TeamsLiteCoreTests/EntraOAuthTests.swift)
+- [`PaginationAndRegistryTests.swift`](Tests/TeamsLiteCoreTests/PaginationAndRegistryTests.swift)
+- [`AppVersionTests.swift`](Tests/TeamsLiteCoreTests/AppVersionTests.swift)
 
 ## Measured offline baseline
 

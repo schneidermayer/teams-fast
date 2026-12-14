@@ -33,6 +33,7 @@ public enum ChatServiceError: Error, Equatable, Sendable, LocalizedError {
 }
 
 public protocol ChatService: Sendable {
+    nonisolated var isReadOnly: Bool { get }
     func listConversations(accountID: AccountID, sessionGeneration: SessionGeneration) async throws -> [Conversation]
     func fetchMessages(for destination: Destination, limit: Int) async throws -> MessagePage
     func fetchMessages(for destination: Destination, limit: Int, before messageID: MessageID?) async throws -> MessagePage
@@ -43,6 +44,8 @@ public protocol ChatService: Sendable {
 }
 
 public extension ChatService {
+    nonisolated var isReadOnly: Bool { false }
+
     func fetchMessages(for destination: Destination, limit: Int, before messageID: MessageID?) async throws -> MessagePage {
         try await fetchMessages(for: destination, limit: limit)
     }

@@ -19,10 +19,26 @@ struct TeamsLiteApp: App {
 
     init() {
         let credentialStore = KeychainCredentialStore()
-        let (coordinator, _) = AppCoordinator.makeDemoCoordinator(
-            sameTenant: false,
-            credentialStore: credentialStore
+        let appSupport = FileAccountCacheStore.defaultApplicationSupportDirectory()
+        let cacheStore = FileAccountCacheStore(baseDirectory: appSupport)
+        let accountRegistry = FileAccountRegistryStore(baseDirectory: appSupport)
+
+        let coordinator = AppCoordinator(
+            credentialStore: credentialStore,
+            cacheStore: cacheStore,
+            accountRegistry: accountRegistry
         )
+
+        let pair = DemoFixtures.makeDemoPair(sameTenant: false)
+        for seed in [pair.cedar, pair.harbor] {
+            let service = DemoChatService(seed: seed)
+            coordinator.addAccount(profile: seed.profile, service: service, useCache: false)
+        }
+
+        if !CommandLine.arguments.contains("--demo") {
+            _ = coordinator.restorePersistedAccounts()
+        }
+
         let bridge = NativeNotificationBridge(coordinator: coordinator)
         coordinator.setNotificationDeliverer(bridge)
         _coordinator = State(initialValue: coordinator)
@@ -34,7 +50,9 @@ struct TeamsLiteApp: App {
             MainWindowView(coordinator: coordinator)
                 .frame(minWidth: 860, minHeight: 560)
                 .task {
-                    await coordinator.loadAll()
+                    for workspace in coordinator.orderedWorkspaces where coordinator.isDemoAccount(workspace.accountID) {
+                        await workspace.loadInitial()
+                    }
                 }
         }
         .defaultSize(width: 1180, height: 760)
