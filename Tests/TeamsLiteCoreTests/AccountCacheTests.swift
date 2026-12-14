@@ -4,13 +4,6 @@ import Testing
 
 @Suite("Per-Account Local Cache: Isolation, Retention, and Deletion")
 struct AccountCacheTests {
-    private func makeTempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("teams-lite-cache-tests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
     @Test("Colliding general/m1 accounts store isolated caches with 0700/0600 permissions")
     func cacheIsolationAndPermissions() throws {
         let tempDir = try makeTempDir()
@@ -51,7 +44,6 @@ struct AccountCacheTests {
         #expect(loadedCedar.draftsByChat[ChatID("general")]?.text == "Cedar cached draft")
         #expect(loadedHarbor.draftsByChat[ChatID("general")]?.text == "Harbor cached draft")
 
-        // Verify POSIX permissions on account dir (0700) and file (0600).
         let dirAttrs = try FileManager.default.attributesOfItem(atPath: store.accountDirectory(for: pair.cedar.profile.id).path)
         let fileAttrs = try FileManager.default.attributesOfItem(atPath: store.snapshotFileURL(for: pair.cedar.profile.id).path)
         let dirPerms = (dirAttrs[.posixPermissions] as? NSNumber)?.intValue
@@ -120,7 +112,6 @@ struct AccountCacheTests {
         let keptIDs = loaded.messagesByChat[chatID]?.map(\.messageID.rawValue)
         #expect(keptIDs == ["k2", "k3"])
 
-        // Advance clock past maxCacheAge -> cache must expire and be deleted.
         let futureStore = FileAccountCacheStore(
             baseDirectory: tempDir,
             retentionPolicy: policy,
@@ -137,7 +128,7 @@ struct AccountCacheTests {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let store = FileAccountCacheStore(baseDirectory: tempDir)
-        let (coordinator, _) = AppCoordinator.makeDemoCoordinator(sameTenant: false, cacheStore: store)
+        let (coordinator, _) = AppCoordinator.makeDemoCoordinator(cacheStore: store)
         await coordinator.loadAll()
 
         let cedar = try #require(coordinator.orderedWorkspaces.first)
@@ -149,7 +140,6 @@ struct AccountCacheTests {
         let cedarGen1 = cedar.sessionGeneration
         coordinator.removeAccount(cedar.accountID)
 
-        // Cedar's cache directory is gone; Harbor's cache remains intact.
         #expect(!FileManager.default.fileExists(atPath: store.accountDirectory(for: cedar.accountID).path))
         #expect(FileManager.default.fileExists(atPath: store.snapshotFileURL(for: harbor.accountID).path))
         #expect(try store.load(for: cedar.accountID, expectedGeneration: cedarGen1) == nil)

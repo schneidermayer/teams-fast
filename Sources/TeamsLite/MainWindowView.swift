@@ -2,7 +2,7 @@ import SwiftUI
 import TeamsLiteCore
 
 struct MainWindowView: View {
-    let coordinator: AppCoordinator
+    @Bindable var coordinator: AppCoordinator
 
     @FocusState private var focusedTarget: FocusTarget?
     @State private var previousFocusTarget: FocusTarget = .composer
@@ -13,7 +13,7 @@ struct MainWindowView: View {
                 SidebarView(
                     coordinator: coordinator,
                     focusedTarget: $focusedTarget,
-                    onOpenQuickSwitcher: openQuickSwitcher
+                    onOpenQuickSwitcher: { coordinator.isQuickSwitcherPresented = true }
                 )
                 .frame(width: 276)
 
@@ -41,28 +41,13 @@ struct MainWindowView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
 
-            if coordinator.isQuickSwitcherPresented {
-                QuickSwitcherView(
+            if coordinator.isQuickSwitcherPresented || coordinator.isMessageSearchPresented {
+                SearchOverlay(
                     coordinator: coordinator,
                     focusedTarget: $focusedTarget,
-                    onDismissRestoreFocus: restoreFocusAfterModal,
-                    onOpenedConversation: {
-                        coordinator.isQuickSwitcherPresented = false
-                        focusedTarget = .composer
-                    }
+                    onDismiss: restoreFocusAfterModal
                 )
-            }
-
-            if coordinator.isMessageSearchPresented {
-                MessageSearchView(
-                    coordinator: coordinator,
-                    focusedTarget: $focusedTarget,
-                    onDismissRestoreFocus: restoreFocusAfterModal,
-                    onOpenedResult: {
-                        coordinator.isMessageSearchPresented = false
-                        focusedTarget = .composer
-                    }
-                )
+                .id(coordinator.isMessageSearchPresented)
             }
         }
         .background(
@@ -71,12 +56,7 @@ struct MainWindowView: View {
             }
             .frame(width: 0, height: 0)
         )
-        .sheet(
-            isPresented: Binding(
-                get: { coordinator.isConnectAccountPresented },
-                set: { coordinator.isConnectAccountPresented = $0 }
-            )
-        ) {
+        .sheet(isPresented: $coordinator.isConnectAccountPresented) {
             ConnectWorkAccountSheet(coordinator: coordinator)
         }
         .onChange(of: coordinator.isQuickSwitcherPresented) { _, isPresented in
@@ -99,13 +79,6 @@ struct MainWindowView: View {
         if let current = focusedTarget, current != .quickSwitcher, current != .messageSearch {
             previousFocusTarget = current
         }
-    }
-
-    private func openQuickSwitcher() {
-        capturePreviousFocus()
-        coordinator.isMessageSearchPresented = false
-        coordinator.isQuickSwitcherPresented = true
-        focusedTarget = .quickSwitcher
     }
 
     private func restoreFocusAfterModal() {

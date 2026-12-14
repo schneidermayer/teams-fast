@@ -1,37 +1,11 @@
 import Foundation
-import os
 import Testing
 @testable import TeamsLiteCore
-
-private final class OAuthMockHTTPTransport: HTTPTransport, Sendable {
-    private struct State {
-        var handler: @Sendable (URLRequest) throws -> (Data, HTTPURLResponse)
-        var requests: [URLRequest] = []
-    }
-
-    private let state: OSAllocatedUnfairLock<State>
-
-    init(handler: @escaping @Sendable (URLRequest) throws -> (Data, HTTPURLResponse)) {
-        self.state = OSAllocatedUnfairLock(initialState: State(handler: handler))
-    }
-
-    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        try state.withLock { s in
-            s.requests.append(request)
-            return try s.handler(request)
-        }
-    }
-
-    func recordedRequests() -> [URLRequest] {
-        state.withLock { $0.requests }
-    }
-}
 
 @Suite("Microsoft Entra OAuth 2.0 + PKCE and Token Refresh")
 struct EntraOAuthTests {
     @Test("PKCE verifier and S256 challenge match RFC 7636 Appendix B test vector")
     func pkceChallengeMatchesRFC7636() throws {
-        // RFC 7636 Appendix B known test vector
         let rfcVerifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
         let expectedChallenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
         #expect(PKCEChallenge.challenge(forVerifier: rfcVerifier) == expectedChallenge)
@@ -73,17 +47,14 @@ struct EntraOAuthTests {
         #expect(query["client_secret"] == nil)
         #expect(query["scope"] == "offline_access User.Read Chat.Read")
 
-        // Valid callback
         let okCallback = URL(string: "teamslite://auth/callback?code=auth-code-99&state=state-xyz")!
         #expect(try client.parseCallbackURL(okCallback, expectedState: "state-xyz") == "auth-code-99")
 
-        // State mismatch rejected
         let badState = URL(string: "teamslite://auth/callback?code=auth-code-99&state=tampered")!
         #expect(throws: EntraOAuthError.stateMismatch) {
             _ = try client.parseCallbackURL(badState, expectedState: "state-xyz")
         }
 
-        // Entra error surfaced cleanly
         let denied = URL(string: "teamslite://auth/callback?error=access_denied&error_description=User%20cancelled")!
         #expect(throws: EntraOAuthError.authorizationDenied(code: "access_denied", description: "User cancelled")) {
             _ = try client.parseCallbackURL(denied, expectedState: "state-xyz")
@@ -92,7 +63,7 @@ struct EntraOAuthTests {
 
     @Test("Code exchange posts form-urlencoded PKCE verifier and /me verifies Microsoft user identity")
     func codeExchangeAndVerifiedProfileLookup() async throws {
-        let transport = OAuthMockHTTPTransport { request in
+        let transport = MockHTTPTransport { request in
             let url = try #require(request.url)
             if url.path.hasSuffix("/oauth2/v2.0/token") {
                 #expect(request.httpMethod == "POST")
@@ -166,7 +137,7 @@ struct EntraOAuthTests {
             scopes: ["offline_access", "Chat.Read"]
         ))
 
-        let transport = OAuthMockHTTPTransport { request in
+        let transport = MockHTTPTransport { request in
             let body = String(data: request.httpBody ?? Data(), encoding: .utf8) ?? ""
             #expect(body.contains("grant_type=refresh_token"))
             #expect(body.contains("refresh_token=refresh-token-1"))
@@ -183,7 +154,6 @@ struct EntraOAuthTests {
 
         let config = EntraOAuthConfiguration(clientID: "client-r", tenantID: "tenant-r")
 
-        // 1. Fresh token -> zero HTTP calls.
         let freshClient = EntraOAuthClient(transport: transport, now: { baseNow })
         let freshProvider = RefreshingGraphTokenProvider(
             store: store,
@@ -196,7 +166,6 @@ struct EntraOAuthTests {
         #expect(firstToken == "fresh-token-1")
         #expect(transport.recordedRequests().isEmpty)
 
-        // 2. Within 60s skew of expiry -> triggers refresh and persists rotated refresh token.
         let nearExpiry = baseNow.addingTimeInterval(1770)
         let expiringClient = EntraOAuthClient(transport: transport, now: { nearExpiry })
         let expiringProvider = RefreshingGraphTokenProvider(
@@ -214,7 +183,6 @@ struct EntraOAuthTests {
         #expect(persisted.accessToken == "refreshed-token-2")
         #expect(persisted.refreshToken == "refresh-token-2")
 
-        // 3. Expired with no refresh token -> fails cleanly with sign-in required error.
         let noRefreshAccount = AccountID("acct-no-refresh")
         try store.save(StoredAccountCredentials(
             accountID: noRefreshAccount,

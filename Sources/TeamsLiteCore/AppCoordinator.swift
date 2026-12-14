@@ -64,12 +64,7 @@ public final class AppCoordinator {
         selectIfFirst: Bool = true,
         useCache: Bool = true
     ) -> AccountWorkspace {
-        let nextGeneration: SessionGeneration
-        if let previous = lastGenerationByAccountID[profile.id] {
-            nextGeneration = previous.next()
-        } else {
-            nextGeneration = SessionGeneration(1)
-        }
+        let nextGeneration = lastGenerationByAccountID[profile.id]?.next() ?? SessionGeneration()
         lastGenerationByAccountID[profile.id] = nextGeneration
 
         let workspace = AccountWorkspace(
@@ -119,31 +114,9 @@ public final class AppCoordinator {
         let store: any CredentialStore = credentialStore ?? InMemoryCredentialStore()
         try store.save(credentials)
 
-        let record = PersistedAccountRecord(
-            profile: profile,
-            configuration: configuration,
-            addedAt: Date()
-        )
+        let record = PersistedAccountRecord(profile: profile, configuration: configuration)
         try accountRegistry?.upsert(record)
-
-        let oauthConfig = EntraOAuthConfiguration(
-            clientID: configuration.clientID,
-            tenantID: configuration.tenantID,
-            scopes: configuration.scopes,
-            graphBaseURL: configuration.baseURL
-        )
-        let tokenProvider = RefreshingGraphTokenProvider(
-            store: store,
-            configuration: oauthConfig,
-            oauthClient: oauthClient
-        )
-        let service = GraphChatService(
-            profile: profile,
-            configuration: configuration,
-            tokenProvider: tokenProvider,
-            transport: transport
-        )
-        let workspace = addAccount(profile: profile, service: service, selectIfFirst: false, useCache: true)
+        let workspace = addGraphAccount(record, store: store, transport: transport, oauthClient: oauthClient)
         selectAccount(workspace.accountID)
         return workspace
     }
@@ -165,33 +138,37 @@ public final class AppCoordinator {
             guard workspaces[record.id] == nil else { continue }
             guard (try? store.load(for: record.id)) != nil else { continue }
 
-            let oauthConfig = EntraOAuthConfiguration(
-                clientID: record.configuration.clientID,
-                tenantID: record.configuration.tenantID,
-                scopes: record.configuration.scopes,
-                graphBaseURL: record.configuration.baseURL
-            )
-            let tokenProvider = RefreshingGraphTokenProvider(
-                store: store,
-                configuration: oauthConfig,
-                oauthClient: oauthClient
-            )
-            let service = GraphChatService(
-                profile: record.profile,
-                configuration: record.configuration,
-                tokenProvider: tokenProvider,
-                transport: transport
-            )
-            let workspace = addAccount(
-                profile: record.profile,
-                service: service,
-                selectIfFirst: false,
-                useCache: true
-            )
+            let workspace = addGraphAccount(record, store: store, transport: transport, oauthClient: oauthClient)
             workspace.hydrateFromCacheOnly()
             restored.append(workspace)
         }
         return restored
+    }
+
+    private func addGraphAccount(
+        _ record: PersistedAccountRecord,
+        store: any CredentialStore,
+        transport: any HTTPTransport,
+        oauthClient: EntraOAuthClient
+    ) -> AccountWorkspace {
+        let config = record.configuration
+        let provider = RefreshingGraphTokenProvider(
+            store: store,
+            configuration: EntraOAuthConfiguration(
+                clientID: config.clientID,
+                tenantID: config.tenantID,
+                scopes: config.scopes,
+                graphBaseURL: config.baseURL
+            ),
+            oauthClient: oauthClient
+        )
+        let service = GraphChatService(
+            profile: record.profile,
+            configuration: config,
+            tokenProvider: provider,
+            transport: transport
+        )
+        return addAccount(profile: record.profile, service: service, selectIfFirst: false)
     }
 
     public func loadAll() async {
@@ -207,7 +184,7 @@ public final class AppCoordinator {
     }
 
     public func selectAccount(at index: Int) {
-        guard index >= 0 && index < accountOrder.count else { return }
+        guard accountOrder.indices.contains(index) else { return }
         selectAccount(accountOrder[index])
     }
 
@@ -243,7 +220,6 @@ public final class AppCoordinator {
             highlightedMessageKey = key
             scrollTargetToken = UUID()
         }
-        workspace.markFocusedConversationReadIfVisible()
         return true
     }
 
@@ -257,7 +233,7 @@ public final class AppCoordinator {
 
     @discardableResult
     public func openAlert(_ alert: InAppAlert) -> Bool {
-        alerts.removeAll { $0.id == alert.id }
+        dismissAlert(alert.id)
         return openDestination(alert.destination)
     }
 
@@ -274,7 +250,6 @@ public final class AppCoordinator {
         alerts.removeAll { $0.destination.accountID == accountID }
 
         try? credentialStore?.delete(for: accountID)
-        try? cacheStore?.delete(for: accountID)
         try? accountRegistry?.delete(accountID: accountID)
 
         if highlightedMessageKey?.accountID == accountID {
@@ -315,7 +290,7 @@ public final class AppCoordinator {
         let step = direction == .next ? 1 : -1
 
         for offset in 1..<accountOrder.count {
-            let idx = ((currentIndex + offset * step) % accountOrder.count + accountOrder.count) % accountOrder.count
+            let idx = (currentIndex + offset * step + accountOrder.count) % accountOrder.count
             let candidateID = accountOrder[idx]
             guard let workspace = workspaces[candidateID],
                   let unreadChat = workspace.nextUnreadChatID(from: nil, direction: direction)
@@ -341,26 +316,14 @@ public final class AppCoordinator {
         scope: MessageSearchScope = .currentWorkspace,
         limit: Int = 60
     ) -> [MessageSearchResult] {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return [] }
-
+        guard limit > 0 else { return [] }
         switch scope {
         case .currentWorkspace:
-            guard let workspace = selectedWorkspace else { return [] }
-            return workspace.searchMessages(matching: trimmed, limit: limit)
-
+            return selectedWorkspace?.searchMessages(matching: query, limit: limit) ?? []
         case .allWorkspaces:
-            var combined: [MessageSearchResult] = []
-            for workspace in orderedWorkspaces {
-                combined.append(contentsOf: workspace.searchMessages(matching: trimmed, limit: limit))
-            }
-            combined.sort { lhs, rhs in
-                if lhs.timestamp != rhs.timestamp {
-                    return lhs.timestamp > rhs.timestamp
-                }
-                return lhs.id.messageID.rawValue > rhs.id.messageID.rawValue
-            }
-            return combined.count > limit ? Array(combined.prefix(limit)) : combined
+            var combined = orderedWorkspaces.flatMap { $0.searchMessages(matching: query, limit: limit) }
+            combined.sort(by: MessageSearchResult.newestFirst)
+            return Array(combined.prefix(limit))
         }
     }
 
@@ -388,22 +351,19 @@ public final class AppCoordinator {
         guard let workspace = selectedWorkspace, !workspace.isSignedOut else { return [] }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
-        let items: [(rank: Int, index: Int, item: QuickSwitchItem)] = workspace.conversations.enumerated().compactMap { index, conversation in
-            let titleLower = conversation.title.lowercased()
-            let subtitleLower = (conversation.subtitle ?? "").lowercased()
-            let participantsLower = conversation.participants.joined(separator: " ").lowercased()
-
+        var matches: [(rank: Int, item: QuickSwitchItem)] = []
+        for conversation in workspace.conversations {
+            let title = conversation.title.lowercased()
             let rank: Int
-            if trimmed.isEmpty {
+            if trimmed.isEmpty || title.hasPrefix(trimmed) || title.hasPrefix("#\(trimmed)") {
                 rank = 0
-            } else if titleLower.hasPrefix(trimmed) || titleLower.hasPrefix("#\(trimmed)") {
-                rank = 0
-            } else if titleLower.contains(trimmed) {
+            } else if title.contains(trimmed) {
                 rank = 1
-            } else if subtitleLower.contains(trimmed) || participantsLower.contains(trimmed) {
+            } else if conversation.subtitle?.lowercased().contains(trimmed) == true ||
+                        conversation.participants.joined(separator: " ").lowercased().contains(trimmed) {
                 rank = 2
             } else {
-                return nil
+                continue
             }
 
             let destination = Destination(
@@ -421,15 +381,10 @@ public final class AppCoordinator {
                 hasDraft: !workspace.draft(for: conversation.chatID).isEmpty,
                 accountName: workspace.profile.displayName
             )
-            return (rank, index, item)
+            matches.append((rank, item))
         }
 
-        return items
-            .sorted { lhs, rhs in
-                if lhs.rank != rhs.rank { return lhs.rank < rhs.rank }
-                return lhs.index < rhs.index
-            }
-            .map(\.item)
+        return matches.sorted { $0.rank < $1.rank }.map(\.item)
     }
 
     // MARK: - Demo Helpers
@@ -460,13 +415,11 @@ public final class AppCoordinator {
             cacheStore: cacheStore,
             notificationDeliverer: notificationDeliverer
         )
-        var services: [AccountID: DemoChatService] = [:]
         for seed in seeds {
             let service = DemoChatService(seed: seed)
-            services[seed.profile.id] = service
             coordinator.addAccount(profile: seed.profile, service: service)
         }
-        return (coordinator, services)
+        return (coordinator, coordinator.demoServices)
     }
 
     public func injectDemoMessageIntoOtherAccount() async {
@@ -479,7 +432,7 @@ public final class AppCoordinator {
         let targetChat = workspace.conversation(for: ChatID("general")) != nil
             ? ChatID("general")
             : (workspace.conversations.first?.chatID ?? ChatID("general"))
-        _ = await service.emitSyntheticIncomingMessage(
+        await service.emitSyntheticIncomingMessage(
             chatID: targetChat,
             sessionGeneration: workspace.sessionGeneration
         )

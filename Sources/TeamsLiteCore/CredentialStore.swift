@@ -66,6 +66,15 @@ public final class KeychainCredentialStore: CredentialStore, Sendable {
         self.service = service
     }
 
+    private func query(for accountID: AccountID? = nil) -> [String: Any] {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+        ]
+        if let accountID { query[kSecAttrAccount as String] = accountID.rawValue }
+        return query
+    }
+
     public func save(_ credentials: StoredAccountCredentials) throws {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
@@ -73,12 +82,7 @@ public final class KeychainCredentialStore: CredentialStore, Sendable {
             throw CredentialStoreError.encodingFailed
         }
 
-        let baseQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: credentials.accountID.rawValue,
-        ]
-
+        let baseQuery = query(for: credentials.accountID)
         let updateAttributes: [String: Any] = [
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
@@ -92,9 +96,7 @@ public final class KeychainCredentialStore: CredentialStore, Sendable {
             throw CredentialStoreError.keychainFailure(updateStatus)
         }
 
-        var addQuery = baseQuery
-        addQuery[kSecValueData as String] = data
-        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let addQuery = baseQuery.merging(updateAttributes) { _, value in value }
         let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
         guard addStatus == errSecSuccess else {
             throw CredentialStoreError.keychainFailure(addStatus)
@@ -102,13 +104,9 @@ public final class KeychainCredentialStore: CredentialStore, Sendable {
     }
 
     public func load(for accountID: AccountID) throws -> StoredAccountCredentials? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: accountID.rawValue,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
+        var query = query(for: accountID)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
 
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
@@ -131,24 +129,16 @@ public final class KeychainCredentialStore: CredentialStore, Sendable {
     }
 
     public func delete(for accountID: AccountID) throws {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: accountID.rawValue,
-        ]
-        let status = SecItemDelete(query as CFDictionary)
+        let status = SecItemDelete(query(for: accountID) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw CredentialStoreError.keychainFailure(status)
         }
     }
 
     public func listAccountIDs() throws -> [AccountID] {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecReturnAttributes as String: true,
-            kSecMatchLimit as String: kSecMatchLimitAll,
-        ]
+        var query = query()
+        query[kSecReturnAttributes as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitAll
 
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)

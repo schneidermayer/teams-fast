@@ -89,60 +89,23 @@ public final class FileAccountCacheStore: AccountCacheStore, Sendable {
     }
 
     public func save(_ snapshot: CachedWorkspaceSnapshot) throws {
-        let currentDate = now()
-        let pruned = prune(snapshot: snapshot, asOf: currentDate)
-
-        let dir = accountDirectory(for: snapshot.accountID)
-        let fm = FileManager.default
-        try fm.createDirectory(
-            at: dir,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
-        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
-
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        let data = try encoder.encode(pruned)
-
-        let tempURL = dir.appendingPathComponent("workspace-\(UUID().uuidString).tmp", isDirectory: false)
-        try data.write(to: tempURL, options: .atomic)
-        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tempURL.path)
-
-        let targetURL = snapshotFileURL(for: snapshot.accountID)
-        if fm.fileExists(atPath: targetURL.path) {
-            _ = try fm.replaceItemAt(targetURL, withItemAt: tempURL)
-        } else {
-            try fm.moveItem(at: tempURL, to: targetURL)
-        }
-        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: targetURL.path)
+        let pruned = prune(snapshot: snapshot, asOf: now())
+        try AccountFile.save(pruned, to: snapshotFileURL(for: snapshot.accountID))
     }
 
     public func load(
         for accountID: AccountID,
         expectedGeneration: SessionGeneration
     ) throws -> CachedWorkspaceSnapshot? {
-        let fileURL = snapshotFileURL(for: accountID)
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: fileURL.path) else {
-            return nil
-        }
-
-        let data = try Data(contentsOf: fileURL)
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        let decoded = try decoder.decode(CachedWorkspaceSnapshot.self, from: data)
-
-        guard decoded.schemaVersion == CachedWorkspaceSnapshot.currentSchemaVersion,
-              decoded.accountID == accountID,
-              decoded.sessionGeneration == expectedGeneration
-        else {
-            try? delete(for: accountID)
-            return nil
-        }
+        guard let decoded = try AccountFile.load(CachedWorkspaceSnapshot.self, from: snapshotFileURL(for: accountID))
+        else { return nil }
 
         let currentDate = now()
-        if currentDate.timeIntervalSince(decoded.savedAt) > retentionPolicy.maxCacheAge {
+        guard decoded.schemaVersion == CachedWorkspaceSnapshot.currentSchemaVersion,
+              decoded.accountID == accountID,
+              decoded.sessionGeneration == expectedGeneration,
+              currentDate.timeIntervalSince(decoded.savedAt) <= retentionPolicy.maxCacheAge
+        else {
             try? delete(for: accountID)
             return nil
         }
@@ -169,13 +132,9 @@ public final class FileAccountCacheStore: AccountCacheStore, Sendable {
 
         for (chatID, messages) in snapshot.messagesByChat {
             let scoped = messages.filter {
-                $0.key.accountID == snapshot.accountID && $0.timestamp >= cutoff
+                $0.key.accountID == snapshot.accountID && $0.key.chatID == chatID && $0.timestamp >= cutoff
             }
-            if scoped.count > maxPerChat {
-                prunedMessages[chatID] = Array(scoped.suffix(maxPerChat))
-            } else {
-                prunedMessages[chatID] = scoped
-            }
+            prunedMessages[chatID] = Array(scoped.suffix(maxPerChat))
         }
 
         let scopedConversations = snapshot.conversations.filter { $0.key.accountID == snapshot.accountID }
@@ -188,5 +147,41 @@ public final class FileAccountCacheStore: AccountCacheStore, Sendable {
             messagesByChat: prunedMessages,
             draftsByChat: snapshot.draftsByChat
         )
+    }
+}
+
+enum AccountFile {
+    static func load<T: Decodable>(_ type: T.Type, from url: URL) throws -> T? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode(type, from: Data(contentsOf: url))
+    }
+
+    static func save(_ value: some Encodable, to url: URL) throws {
+        let directory = url.deletingLastPathComponent()
+        let fm = FileManager.default
+        let permissions: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: permissions)
+        try fm.setAttributes(permissions, ofItemAtPath: directory.path)
+
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(value)
+
+        // Publish the replacement only after setting its permissions.
+        let temp = directory.appendingPathComponent("\(UUID().uuidString).tmp")
+        try data.write(to: temp, options: .withoutOverwriting)
+        do {
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temp.path)
+            if fm.fileExists(atPath: url.path) {
+                _ = try fm.replaceItemAt(url, withItemAt: temp, options: .usingNewMetadataOnly)
+            } else {
+                try fm.moveItem(at: temp, to: url)
+            }
+        } catch {
+            try? fm.removeItem(at: temp)
+            throw error
+        }
     }
 }

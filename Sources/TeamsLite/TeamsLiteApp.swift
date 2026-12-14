@@ -15,7 +15,6 @@ final class TeamsLiteAppDelegate: NSObject, NSApplicationDelegate {
 struct TeamsLiteApp: App {
     @NSApplicationDelegateAdaptor(TeamsLiteAppDelegate.self) private var appDelegate
     @State private var coordinator: AppCoordinator
-    @State private var notificationBridge: NativeNotificationBridge
 
     init() {
         let credentialStore = KeychainCredentialStore()
@@ -29,20 +28,18 @@ struct TeamsLiteApp: App {
             accountRegistry: accountRegistry
         )
 
-        let pair = DemoFixtures.makeDemoPair(sameTenant: false)
+        let pair = DemoFixtures.makeDemoPair()
         for seed in [pair.cedar, pair.harbor] {
             let service = DemoChatService(seed: seed)
             coordinator.addAccount(profile: seed.profile, service: service, useCache: false)
         }
 
         if !CommandLine.arguments.contains("--demo") {
-            _ = coordinator.restorePersistedAccounts()
+            coordinator.restorePersistedAccounts()
         }
 
-        let bridge = NativeNotificationBridge(coordinator: coordinator)
-        coordinator.setNotificationDeliverer(bridge)
+        coordinator.setNotificationDeliverer(NativeNotificationBridge(coordinator: coordinator))
         _coordinator = State(initialValue: coordinator)
-        _notificationBridge = State(initialValue: bridge)
     }
 
     var body: some Scene {
@@ -94,12 +91,12 @@ struct TeamsLiteCommands: Commands {
             Divider()
 
             Button("Next Unread Conversation") {
-                _ = coordinator.navigateToUnread(direction: .next, crossAccount: true)
+                coordinator.navigateToUnread()
             }
             .keyboardShortcut(.downArrow, modifiers: [.command, .option])
 
             Button("Previous Unread Conversation") {
-                _ = coordinator.navigateToUnread(direction: .previous, crossAccount: true)
+                coordinator.navigateToUnread(direction: .previous)
             }
             .keyboardShortcut(.upArrow, modifiers: [.command, .option])
 

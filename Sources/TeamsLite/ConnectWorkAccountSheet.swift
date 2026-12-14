@@ -81,13 +81,7 @@ struct ConnectWorkAccountSheet: View {
                 .disabled(isAuthenticating)
 
                 Button(authMode == .pkce ? "Sign in with Microsoft" : "Connect") {
-                    if authMode == .pkce {
-                        Task { @MainActor in
-                            await connectWithPKCE()
-                        }
-                    } else {
-                        connectWithManualToken()
-                    }
+                    Task { await connect() }
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
@@ -99,129 +93,78 @@ struct ConnectWorkAccountSheet: View {
     }
 
     private var isFormValid: Bool {
-        let baseValid =
-            !displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-            !tenantID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-            !clientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if authMode == .manualToken {
-            return baseValid && !accessToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
-        return baseValid
+        var requiredFields = [displayName, tenantID, clientID]
+        if authMode == .manualToken { requiredFields.append(accessToken) }
+        return requiredFields.allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
-    private func connectWithPKCE() async {
+    private func connect() async {
         errorMessage = nil
         isAuthenticating = true
         defer { isAuthenticating = false }
 
-        let trimmedLabel = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedTenant = tenantID.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedClient = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
-        let scopes = EntraOAuthConfiguration.scopes(allowSend: allowSend)
-        let oauthConfig = EntraOAuthConfiguration(
-            clientID: trimmedClient,
-            tenantID: trimmedTenant,
-            scopes: scopes
-        )
-        let oauthClient = EntraOAuthClient()
+        let accountID = AccountID.generate()
+        let label = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tenant = tenantID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let client = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let oauth = EntraOAuthClient()
+        let scopes = authMode == .pkce
+            ? EntraOAuthConfiguration.scopes(allowSend: allowSend)
+            : (allowSend ? ["Chat.Read", "ChatMessage.Send"] : ["Chat.Read"])
+        let graphConfig = GraphClientConfiguration(clientID: client, tenantID: tenant, scopes: scopes, allowSend: allowSend)
 
         do {
-            let pkce = try PKCEChallenge.generate()
-            let authURL = try oauthClient.authorizationURL(configuration: oauthConfig, pkce: pkce)
-            let presenter = WebAuthSessionPresenter()
-            let callbackURL = try await presenter.authenticate(
-                url: authURL,
-                callbackScheme: oauthConfig.redirectURI.scheme ?? "teamslite"
-            )
-            let code = try oauthClient.parseCallbackURL(callbackURL, expectedState: pkce.state)
-            let tokenResponse = try await oauthClient.exchangeCode(code, pkce: pkce, configuration: oauthConfig)
-            let verifiedUser = try await oauthClient.fetchVerifiedUserProfile(
-                accessToken: tokenResponse.accessToken,
-                graphBaseURL: oauthConfig.graphBaseURL
-            )
+            let credentials: StoredAccountCredentials
+            let name: String
+            switch authMode {
+            case .pkce:
+                let config = EntraOAuthConfiguration(clientID: client, tenantID: tenant, scopes: scopes)
+                let pkce = try PKCEChallenge.generate()
+                let url = try oauth.authorizationURL(configuration: config, pkce: pkce)
+                let presenter = WebAuthSessionPresenter()
+                let callback = try await presenter.authenticate(
+                    url: url,
+                    callbackScheme: config.redirectURI.scheme ?? "teamslite"
+                )
+                let code = try oauth.parseCallbackURL(callback, expectedState: pkce.state)
+                let token = try await oauth.exchangeCode(code, pkce: pkce, configuration: config)
+                let user = try await oauth.fetchVerifiedUserProfile(accessToken: token.accessToken)
+                name = user.displayName
+                credentials = oauth.makeCredentials(
+                    accountID: accountID,
+                    tenantID: TenantID(tenant),
+                    userID: UserID(user.id),
+                    tokenResponse: token,
+                    fallbackScopes: scopes
+                )
+            case .manualToken:
+                let trimmedName = userDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
+                name = trimmedName.isEmpty ? label : trimmedName
+                credentials = StoredAccountCredentials(
+                    accountID: accountID,
+                    tenantID: TenantID(tenant),
+                    userID: UserID("user-\(accountID.rawValue)"),
+                    accessToken: accessToken.trimmingCharacters(in: .whitespacesAndNewlines),
+                    scopes: scopes
+                )
+            }
 
-            let accountID = AccountID.generate()
-            let userID = UserID(verifiedUser.id)
-            let credentials = oauthClient.makeCredentials(
-                accountID: accountID,
-                tenantID: TenantID(trimmedTenant),
-                userID: userID,
-                tokenResponse: tokenResponse,
-                fallbackScopes: scopes
-            )
             let profile = AccountProfile(
                 id: accountID,
-                displayName: trimmedLabel,
-                userDisplayName: verifiedUser.displayName,
-                userID: userID,
-                tenantID: TenantID(trimmedTenant),
-                tenantName: trimmedTenant,
+                displayName: label,
+                userDisplayName: name,
+                userID: credentials.userID,
+                tenantID: credentials.tenantID,
+                tenantName: tenant,
                 badgeTone: .amber
             )
-            let graphConfig = GraphClientConfiguration(
-                clientID: trimmedClient,
-                tenantID: trimmedTenant,
-                scopes: scopes,
-                allowSend: allowSend
-            )
-
             let workspace = try coordinator.connectGraphAccount(
                 profile: profile,
                 configuration: graphConfig,
                 credentials: credentials,
-                oauthClient: oauthClient
+                oauthClient: oauth
             )
-            Task { @MainActor in
-                await workspace.loadInitial()
-            }
-            dismiss()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func connectWithManualToken() {
-        errorMessage = nil
-        let accountID = AccountID.generate()
-        let trimmedLabel = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedUser = userDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedTenant = tenantID.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedClient = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedToken = accessToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        let scopes = allowSend ? ["Chat.Read", "ChatMessage.Send"] : ["Chat.Read"]
-
-        let credentials = StoredAccountCredentials(
-            accountID: accountID,
-            tenantID: TenantID(trimmedTenant),
-            userID: UserID("user-\(accountID.rawValue)"),
-            accessToken: trimmedToken,
-            scopes: scopes
-        )
-        let profile = AccountProfile(
-            id: accountID,
-            displayName: trimmedLabel,
-            userDisplayName: trimmedUser.isEmpty ? trimmedLabel : trimmedUser,
-            userID: credentials.userID,
-            tenantID: TenantID(trimmedTenant),
-            tenantName: trimmedTenant,
-            badgeTone: .amber
-        )
-        let config = GraphClientConfiguration(
-            clientID: trimmedClient,
-            tenantID: trimmedTenant,
-            scopes: scopes,
-            allowSend: allowSend
-        )
-
-        do {
-            let workspace = try coordinator.connectGraphAccount(
-                profile: profile,
-                configuration: config,
-                credentials: credentials
-            )
-            Task { @MainActor in
-                await workspace.loadInitial()
-            }
+            Task { await workspace.loadInitial() }
             dismiss()
         } catch {
             errorMessage = error.localizedDescription

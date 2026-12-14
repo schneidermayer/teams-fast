@@ -54,21 +54,7 @@ struct NativeTimelineView: NSViewRepresentable {
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
-        context.coordinator.update(
-            workspace: workspace,
-            conversation: conversation,
-            snapshot: snapshot,
-            timelineRevision: timelineRevision,
-            activeReplyRootID: activeReplyRootID,
-            highlightedMessageKey: highlightedMessageKey,
-            scrollTargetMessageKey: scrollTargetMessageKey,
-            scrollTargetToken: scrollTargetToken,
-            jumpToBottomToken: jumpToBottomToken,
-            onReplyInThread: onReplyInThread,
-            onToggleReaction: onToggleReaction,
-            onOpenMeetingURL: onOpenMeetingURL,
-            onScrollAnchorChanged: onScrollAnchorChanged
-        )
+        context.coordinator.update(self)
     }
 
     // MARK: - Coordinator
@@ -78,25 +64,10 @@ struct NativeTimelineView: NSViewRepresentable {
         private weak var scrollView: NSScrollView?
         private weak var tableView: NSTableView?
 
-        private var accountID: AccountID?
-        private var chatID: ChatID?
-        private var conversationKind: ConversationKind = .direct
-        private var currentUserID: UserID = UserID("")
-        private var toneColor: NSColor = .controlAccentColor
-        private var accountDisplayName: String = ""
-        private var snapshot: TimelineSnapshot = .empty
-        private var lastRevision: UInt64 = 0
-        private var activeReplyRootID: MessageID?
-        private var highlightedMessageKey: MessageKey?
-        private var lastScrollTargetToken: UUID?
-        private var lastJumpToBottomToken: UUID?
+        private var view: NativeTimelineView?
+        private var snapshot: TimelineSnapshot { view?.snapshot ?? .empty }
         private var lastReportedAnchor: ScrollAnchor?
-        private var isProgrammaticScroll: Bool = false
-
-        private var onReplyInThread: (@MainActor (MessageID) -> Void)?
-        private var onToggleReaction: (@MainActor (String, MessageID) -> Void)?
-        private var onOpenMeetingURL: (@MainActor (URL) -> Void)?
-        private var onScrollAnchorChanged: (@MainActor (ChatID, ScrollAnchor) -> Void)?
+        private var isProgrammaticScroll = false
 
         private struct HeightCacheKey: Hashable {
             let messageKey: MessageKey
@@ -131,117 +102,62 @@ struct NativeTimelineView: NSViewRepresentable {
             scrollView.postsFrameChangedNotifications = true
         }
 
-        func update(
-            workspace: AccountWorkspace,
-            conversation: Conversation,
-            snapshot: TimelineSnapshot,
-            timelineRevision: UInt64,
-            activeReplyRootID: MessageID?,
-            highlightedMessageKey: MessageKey?,
-            scrollTargetMessageKey: MessageKey?,
-            scrollTargetToken: UUID,
-            jumpToBottomToken: UUID,
-            onReplyInThread: @escaping @MainActor (MessageID) -> Void,
-            onToggleReaction: @escaping @MainActor (String, MessageID) -> Void,
-            onOpenMeetingURL: @escaping @MainActor (URL) -> Void,
-            onScrollAnchorChanged: @escaping @MainActor (ChatID, ScrollAnchor) -> Void
-        ) {
-            self.onReplyInThread = onReplyInThread
-            self.onToggleReaction = onToggleReaction
-            self.onOpenMeetingURL = onOpenMeetingURL
-            self.onScrollAnchorChanged = onScrollAnchorChanged
-
-            let switchedConversation = (self.accountID != workspace.accountID || self.chatID != conversation.chatID)
-            let previousRowCount = self.snapshot.rows.count
-            let previousFirstMessageID = self.snapshot.rows.first?.message.messageID
-            let previousDocHeight = tableView?.frame.height ?? 0
-            let revisionChanged = self.lastRevision != timelineRevision
-            let replyHighlightChanged = self.activeReplyRootID != activeReplyRootID || self.highlightedMessageKey != highlightedMessageKey
-            let newScrollTarget = (self.lastScrollTargetToken != scrollTargetToken)
-            let newJumpToBottom = (self.lastJumpToBottomToken != jumpToBottomToken)
-
-            let wasAtBottom = isCurrentlyAtBottom()
-            let savedOriginY = scrollView?.contentView.bounds.origin.y ?? 0
-
-            self.accountID = workspace.accountID
-            self.chatID = conversation.chatID
-            self.conversationKind = conversation.kind
-            self.currentUserID = workspace.profile.userID
-            self.toneColor = workspace.profile.badgeTone.nsColor
-            self.accountDisplayName = workspace.profile.displayName
-            self.snapshot = snapshot
-            self.lastRevision = timelineRevision
-            self.activeReplyRootID = activeReplyRootID
-            self.highlightedMessageKey = highlightedMessageKey
-            self.lastScrollTargetToken = scrollTargetToken
-            self.lastJumpToBottomToken = jumpToBottomToken
-
+        func update(_ next: NativeTimelineView) {
             guard let tableView else { return }
+            let previous = view
+            view = next
+            let switched = previous?.conversation.key != next.conversation.key
+            let revisionChanged = previous?.timelineRevision != next.timelineRevision
+            let highlightChanged = previous?.activeReplyRootID != next.activeReplyRootID ||
+                previous?.highlightedMessageKey != next.highlightedMessageKey
+            let jumpToBottom = previous?.jumpToBottomToken != next.jumpToBottomToken
+            let newTarget = previous?.scrollTargetToken != next.scrollTargetToken
+            guard switched || revisionChanged || highlightChanged || jumpToBottom || newTarget else { return }
 
-            if switchedConversation {
+            isProgrammaticScroll = true
+            defer { isProgrammaticScroll = false }
+
+            if switched {
                 lastReportedAnchor = nil
-                isProgrammaticScroll = true
                 tableView.reloadData()
                 restoreScrollOnConversationSwitch(
-                    workspace: workspace,
-                    chatID: conversation.chatID,
-                    scrollTargetMessageKey: scrollTargetMessageKey
+                    workspace: next.workspace,
+                    chatID: next.conversation.chatID,
+                    scrollTargetMessageKey: next.scrollTargetMessageKey
                 )
-                isProgrammaticScroll = false
                 return
             }
 
-            if newJumpToBottom {
-                isProgrammaticScroll = true
-                if revisionChanged {
-                    tableView.reloadData()
-                }
-                scrollToBottomRow()
-                isProgrammaticScroll = false
-                return
-            }
-
-            if newScrollTarget,
-               let target = scrollTargetMessageKey,
-               target.accountID == workspace.accountID,
-               target.chatID == conversation.chatID,
-               let rowIdx = snapshot.rowIndexByMessageID[target.messageID]
-            {
-                isProgrammaticScroll = true
-                if revisionChanged || replyHighlightChanged {
-                    tableView.reloadData()
-                }
-                scrollToRowCentered(rowIdx)
-                isProgrammaticScroll = false
-                return
-            }
-
+            let wasAtBottom = isCurrentlyAtBottom()
+            let originY = scrollView?.contentView.bounds.origin.y ?? 0
+            let previousHeight = tableView.frame.height
             if revisionChanged {
-                isProgrammaticScroll = true
                 tableView.reloadData()
-                if snapshot.rows.count > previousRowCount {
-                    let didPrependOlder = previousFirstMessageID != nil &&
-                        snapshot.rows.first?.message.messageID != previousFirstMessageID
-                    if didPrependOlder, let scrollView {
-                        tableView.layoutSubtreeIfNeeded()
-                        let deltaHeight = max(0, tableView.frame.height - previousDocHeight)
-                        scrollView.contentView.scroll(to: NSPoint(x: 0, y: savedOriginY + deltaHeight))
-                        scrollView.reflectScrolledClipView(scrollView.contentView)
-                    } else if wasAtBottom {
-                        scrollToBottomRow()
-                    } else if let scrollView {
-                        // Preserve exact reading position without moving viewport.
-                        scrollView.contentView.scroll(to: NSPoint(x: 0, y: savedOriginY))
-                        scrollView.reflectScrolledClipView(scrollView.contentView)
-                    }
-                }
-                isProgrammaticScroll = false
-            } else if replyHighlightChanged {
+            } else if highlightChanged {
                 let visibleRows = tableView.rows(in: tableView.visibleRect)
                 if visibleRows.length > 0 {
-                    let indexSet = IndexSet(integersIn: visibleRows.location..<(visibleRows.location + visibleRows.length))
-                    tableView.reloadData(forRowIndexes: indexSet, columnIndexes: IndexSet(integer: 0))
+                    tableView.reloadData(forRowIndexes: IndexSet(integersIn: visibleRows.location..<NSMaxRange(visibleRows)), columnIndexes: IndexSet(integer: 0))
                 }
+            }
+
+            if jumpToBottom {
+                scrollToBottomRow()
+            } else if newTarget, let target = next.scrollTargetMessageKey,
+                      target.conversationKey == next.conversation.key,
+                      let index = snapshot.rowIndexByMessageID[target.messageID] {
+                scrollToRowCentered(index)
+            } else if revisionChanged, let oldRows = previous?.snapshot.rows,
+                      snapshot.rows.count > oldRows.count, let scrollView {
+                // Inserting older pages increases the offset of every visible row.
+                let prepended = !oldRows.isEmpty && oldRows.first?.id != snapshot.rows.first?.id
+                if wasAtBottom && !prepended {
+                    scrollToBottomRow()
+                    return
+                }
+                if prepended { tableView.layoutSubtreeIfNeeded() }
+                let delta = prepended ? max(0, tableView.frame.height - previousHeight) : 0
+                scrollView.contentView.scroll(to: NSPoint(x: 0, y: originY + delta))
+                scrollView.reflectScrolledClipView(scrollView.contentView)
             }
         }
 
@@ -252,7 +168,7 @@ struct NativeTimelineView: NSViewRepresentable {
         }
 
         func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-            guard row >= 0 && row < snapshot.rows.count else { return 56 }
+            guard snapshot.rows.indices.contains(row) else { return 56 }
             let item = snapshot.rows[row]
             let width = max(320, tableView.bounds.width)
             let widthBucket = Int(width / 4) * 4
@@ -296,52 +212,11 @@ struct NativeTimelineView: NSViewRepresentable {
         }
 
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-            guard row >= 0 && row < snapshot.rows.count else { return nil }
-            let item = snapshot.rows[row]
+            guard let view, snapshot.rows.indices.contains(row) else { return nil }
             let identifier = TimelineRowCellView.reuseIdentifier
-
-            let cell: TimelineRowCellView
-            if let reused = tableView.makeView(withIdentifier: identifier, owner: self) as? TimelineRowCellView {
-                cell = reused
-            } else {
-                cell = TimelineRowCellView(frame: .zero)
-                cell.identifier = identifier
-            }
-
-            let isReplyingHere = !item.isReply && activeReplyRootID == item.message.messageID
-            let isSearchHighlighted = highlightedMessageKey == item.message.key
-            let showReplyButton: Bool
-            let replyCount: Int
-            switch item {
-            case .rootMessage(_, let count, _):
-                showReplyButton = (conversationKind == .channel || count > 0)
-                replyCount = count
-            case .threadReply:
-                showReplyButton = false
-                replyCount = 0
-            }
-
-            let meetingURL = item.meetingURL
-            cell.configure(
-                row: item,
-                replyCount: replyCount,
-                showReplyButton: showReplyButton,
-                isReplyingHere: isReplyingHere,
-                isSearchHighlighted: isSearchHighlighted,
-                currentUserID: currentUserID,
-                toneColor: toneColor,
-                accountDisplayName: accountDisplayName,
-                meetingURL: meetingURL,
-                onReply: { [weak self] messageID in
-                    self?.onReplyInThread?(messageID)
-                },
-                onToggleReaction: { [weak self] emoji, messageID in
-                    self?.onToggleReaction?(emoji, messageID)
-                },
-                onOpenMeeting: { [weak self] url in
-                    self?.onOpenMeetingURL?(url)
-                }
-            )
+            let cell = tableView.makeView(withIdentifier: identifier, owner: self) as? TimelineRowCellView
+                ?? TimelineRowCellView(frame: .zero)
+            cell.configure(row: snapshot.rows[row], in: view)
             return cell
         }
 
@@ -349,13 +224,7 @@ struct NativeTimelineView: NSViewRepresentable {
 
         private func isCurrentlyAtBottom() -> Bool {
             guard let scrollView, let documentView = scrollView.documentView else { return true }
-            let visibleRect = scrollView.contentView.bounds
-            let docHeight = documentView.frame.height
-            if docHeight <= visibleRect.height + 1 {
-                return true
-            }
-            let distanceFromBottom = max(0, docHeight - visibleRect.maxY)
-            return distanceFromBottom <= 44
+            return documentView.frame.height - scrollView.contentView.bounds.maxY <= 44
         }
 
         private func restoreScrollOnConversationSwitch(
@@ -404,7 +273,7 @@ struct NativeTimelineView: NSViewRepresentable {
             guard !isProgrammaticScroll,
                   let scrollView,
                   let tableView,
-                  let chatID,
+                  let view,
                   !snapshot.rows.isEmpty
             else {
                 return
@@ -434,9 +303,9 @@ struct NativeTimelineView: NSViewRepresentable {
             }
             lastReportedAnchor = newAnchor
 
-            let callback = onScrollAnchorChanged
-            Task { @MainActor in
-                callback?(chatID, newAnchor)
+            let chatID = view.conversation.chatID
+            Task { @MainActor [callback = view.onScrollAnchorChanged] in
+                callback(chatID, newAnchor)
             }
         }
 
@@ -446,7 +315,7 @@ struct NativeTimelineView: NSViewRepresentable {
             if widthBucket != lastTableWidthBucket {
                 lastTableWidthBucket = widthBucket
                 heightCache.removeAll(keepingCapacity: true)
-                tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<snapshot.rows.count))
+                tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: snapshot.rows.indices))
             }
         }
     }
@@ -476,9 +345,9 @@ private final class TimelineRowCellView: NSTableCellView {
     private var currentMessageID: MessageID?
     private var currentMeetingURL: URL?
     private var currentReactions: [MessageReaction] = []
-    private var onReply: ((MessageID) -> Void)?
-    private var onToggleReaction: ((String, MessageID) -> Void)?
-    private var onOpenMeeting: ((URL) -> Void)?
+    private var onReply: (@MainActor (MessageID) -> Void)?
+    private var onToggleReaction: (@MainActor (String, MessageID) -> Void)?
+    private var onOpenMeeting: (@MainActor (URL) -> Void)?
 
     private static let timeFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -491,12 +360,12 @@ private final class TimelineRowCellView: NSTableCellView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        identifier = Self.reuseIdentifier
 
         senderLabel.lineBreakMode = .byTruncatingTail
         addSubview(senderLabel)
 
         timeLabel.textColor = .secondaryLabelColor
-        timeLabel.font = NSFont.systemFont(ofSize: 11)
         addSubview(timeLabel)
 
         bodyLabel.isSelectable = true
@@ -534,32 +403,20 @@ private final class TimelineRowCellView: NSTableCellView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func configure(
-        row: TimelineRow,
-        replyCount: Int,
-        showReplyButton: Bool,
-        isReplyingHere: Bool,
-        isSearchHighlighted: Bool,
-        currentUserID: UserID,
-        toneColor: NSColor,
-        accountDisplayName: String,
-        meetingURL: URL?,
-        onReply: @escaping (MessageID) -> Void,
-        onToggleReaction: @escaping (String, MessageID) -> Void,
-        onOpenMeeting: @escaping (URL) -> Void
-    ) {
+    func configure(row: TimelineRow, in view: NativeTimelineView) {
         let message = row.message
-        self.isReplyRow = row.isReply
-        self.isReplyingHere = isReplyingHere
-        self.isSearchHighlighted = isSearchHighlighted
+        let profile = view.workspace.profile
+        isReplyRow = row.isReply
+        isReplyingHere = !isReplyRow && view.activeReplyRootID == message.messageID
+        isSearchHighlighted = view.highlightedMessageKey == message.key
         self.isFromCurrentUser = message.isFromCurrentUser
-        self.toneColor = toneColor
-        self.currentMessageID = message.messageID
-        self.currentMeetingURL = meetingURL
-        self.currentReactions = message.reactions
-        self.onReply = onReply
-        self.onToggleReaction = onToggleReaction
-        self.onOpenMeeting = onOpenMeeting
+        toneColor = profile.badgeTone.nsColor
+        currentMessageID = message.messageID
+        currentMeetingURL = row.meetingURL
+        currentReactions = message.reactions
+        onReply = view.onReplyInThread
+        onToggleReaction = view.onToggleReaction
+        onOpenMeeting = view.onOpenMeetingURL
 
         self.avatarInitials = message.senderName
             .split(separator: " ")
@@ -578,24 +435,19 @@ private final class TimelineRowCellView: NSTableCellView {
         bodyLabel.stringValue = message.body
         bodyLabel.font = NSFont.systemFont(ofSize: isReplyRow ? 12.5 : 13.5)
 
-        replyButton.isHidden = !showReplyButton
-        if showReplyButton {
-            replyButton.title = replyCount == 0 ? "↩ Reply in thread" : "↩ Reply (\(replyCount))"
+        if case .rootMessage(_, let count, _) = row, view.conversation.kind == .channel || count > 0 {
+            replyButton.isHidden = false
+            replyButton.title = count == 0 ? "↩ Reply in thread" : "↩ Reply (\(count))"
             replyButton.contentTintColor = isReplyingHere ? toneColor : .secondaryLabelColor
-        }
-
-        if meetingURL != nil {
-            meetingButton.isHidden = false
-            meetingButton.title = "Open meeting in browser · \(accountDisplayName)"
         } else {
-            meetingButton.isHidden = true
+            replyButton.isHidden = true
         }
 
-        configureReactionButtons(
-            reactions: message.reactions,
-            currentUserID: currentUserID,
-            toneColor: toneColor
-        )
+        meetingButton.isHidden = currentMeetingURL == nil
+        if currentMeetingURL != nil {
+            meetingButton.title = "Open meeting in browser · \(profile.displayName)"
+        }
+        configureReactionButtons(reactions: message.reactions, currentUserID: profile.userID)
 
         needsLayout = true
         needsDisplay = true
@@ -607,7 +459,6 @@ private final class TimelineRowCellView: NSTableCellView {
         let height = bounds.height
         let outerInsetX: CGFloat = 16
 
-        // Card background & border
         let cardRect = NSRect(
             x: isReplyRow ? outerInsetX + 36 : outerInsetX,
             y: 2,
@@ -632,13 +483,11 @@ private final class TimelineRowCellView: NSTableCellView {
             cardPath.fill()
         }
 
-        // Thread stripe
         if isReplyRow {
             toneColor.withAlphaComponent(0.35).setFill()
             NSRect(x: outerInsetX + 34, y: 0, width: 2, height: height).fill()
         }
 
-        // Avatar circle & initials
         let leftBase: CGFloat = isReplyRow ? (outerInsetX + 44) : (outerInsetX + 10)
         let avatarSize: CGFloat = isReplyRow ? 22 : 28
         let topPad: CGFloat = isReplyRow ? 8 : 11
@@ -691,7 +540,6 @@ private final class TimelineRowCellView: NSTableCellView {
             replyButton.frame = NSRect(x: trailingX - rWidth, y: topPad - 1, width: rWidth, height: 20)
         }
 
-        // Body
         let bodyRect = (bodyLabel.stringValue as NSString).boundingRect(
             with: NSSize(width: contentWidth, height: 4000),
             options: [.usesLineFragmentOrigin, .usesFontLeading],
@@ -702,7 +550,6 @@ private final class TimelineRowCellView: NSTableCellView {
         bodyLabel.frame = NSRect(x: contentX, y: cursorY, width: contentWidth, height: bodyHeight)
         cursorY += bodyHeight
 
-        // Meeting button
         if !meetingButton.isHidden {
             meetingButton.sizeToFit()
             let mWidth = min(contentWidth, meetingButton.frame.width + 12)
@@ -711,7 +558,6 @@ private final class TimelineRowCellView: NSTableCellView {
             cursorY += 22
         }
 
-        // Reactions row
         if !currentReactions.isEmpty {
             cursorY += 5
             reactionsContainer.frame = NSRect(x: contentX, y: cursorY, width: contentWidth, height: 22)
@@ -729,8 +575,7 @@ private final class TimelineRowCellView: NSTableCellView {
 
     private func configureReactionButtons(
         reactions: [MessageReaction],
-        currentUserID: UserID,
-        toneColor: NSColor
+        currentUserID: UserID
     ) {
         reactionsContainer.isHidden = reactions.isEmpty
         while reactionButtons.count < reactions.count {
@@ -769,7 +614,7 @@ private final class TimelineRowCellView: NSTableCellView {
     }
 
     @objc private func handleReactionChipClicked(_ sender: NSButton) {
-        guard let id = currentMessageID, sender.tag >= 0 && sender.tag < currentReactions.count else { return }
+        guard let id = currentMessageID, currentReactions.indices.contains(sender.tag) else { return }
         let emoji = currentReactions[sender.tag].emoji
         onToggleReaction?(emoji, id)
     }

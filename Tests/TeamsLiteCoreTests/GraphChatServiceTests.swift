@@ -1,31 +1,6 @@
 import Foundation
-import os
 import Testing
 @testable import TeamsLiteCore
-
-private final class MockHTTPTransport: HTTPTransport, Sendable {
-    private struct State {
-        var handler: @Sendable (URLRequest) throws -> (Data, HTTPURLResponse)
-        var requests: [URLRequest] = []
-    }
-
-    private let state: OSAllocatedUnfairLock<State>
-
-    init(handler: @escaping @Sendable (URLRequest) throws -> (Data, HTTPURLResponse)) {
-        self.state = OSAllocatedUnfairLock(initialState: State(handler: handler))
-    }
-
-    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        try state.withLock { s in
-            s.requests.append(request)
-            return try s.handler(request)
-        }
-    }
-
-    func recordedRequests() -> [URLRequest] {
-        state.withLock { $0.requests }
-    }
-}
 
 @Suite("Read-Only Microsoft Graph Adapter")
 struct GraphChatServiceTests {
@@ -77,7 +52,7 @@ struct GraphChatServiceTests {
                   "value": [
                     {
                       "id": "gm-1",
-                      "createdDateTime": "2026-12-14T08:25:00Z",
+                      "createdDateTime": "2026-12-14T08:25:00.500Z",
                       "from": { "user": { "id": "u-2", "displayName": "Elena Novak" } },
                       "body": { "contentType": "html", "content": "<p>Hello &amp; welcome to <b>teams-lite</b>!</p>" }
                     }
@@ -106,8 +81,15 @@ struct GraphChatServiceTests {
         #expect(page.messages.count == 1)
         #expect(page.messages.first?.body == "Hello & welcome to teams-lite!")
         #expect(page.messages.first?.senderName == "Elena Novak")
+        let updated = try #require(conversations.first?.lastActivityAt)
+        #expect(page.messages.first?.timestamp == updated.addingTimeInterval(-299.5))
+        let root = MessageID("gm-1")
+        #expect(try await service.fetchThread(for: dest, rootMessageID: root) == page.messages)
+        let other = Destination(accountID: AccountID("other"), sessionGeneration: SessionGeneration(), chatID: dest.chatID)
+        await #expect(throws: ChatServiceError.self) {
+            _ = try await service.fetchThread(for: other, rootMessageID: root)
+        }
 
-        // Read-only mode blocks sendReply and toggleReaction.
         await #expect(throws: ChatServiceError.self) {
             _ = try await service.sendReply(SendReplyCommand(destination: dest, body: "Blocked"))
         }
@@ -200,10 +182,8 @@ struct GraphChatServiceTests {
 
         let countAfterLoad = transport.recordedRequests().count
         try await Task.sleep(for: .milliseconds(50))
-        // Zero background polling requests occurred while idle.
         #expect(transport.recordedRequests().count == countAfterLoad)
 
-        // Explicit manual refresh triggers a request.
         await w1.refresh()
         #expect(transport.recordedRequests().count > countAfterLoad)
     }
@@ -219,7 +199,7 @@ struct GraphChatServiceTests {
             accessToken: "tok-members"
         ))
 
-        let transport = OAuthMockHTTPTransportForGraph { request in
+        let transport = MockHTTPTransport { request in
             let url = try #require(request.url)
             let query = url.query ?? ""
             let json: String
@@ -316,12 +296,11 @@ struct GraphChatServiceTests {
             accessToken: "tok-page"
         ))
 
-        let transport = OAuthMockHTTPTransportForGraph { request in
+        let transport = MockHTTPTransport { request in
             let url = try #require(request.url)
             let query = url.query ?? ""
             let json: String
             if query.contains("skiptoken=page2") {
-                // Page 2 returns an untrusted host nextLink, which must be discarded.
                 json = """
                 {
                   "value": [
@@ -368,32 +347,7 @@ struct GraphChatServiceTests {
 
         let secondPage = try await service.fetchMessages(for: dest, limit: 20, before: MessageID("m-new"))
         #expect(secondPage.messages.map(\.messageID) == [MessageID("m-old")])
-        // Untrusted nextLink was rejected, so hasMore is false and evil.example.com is never contacted.
         #expect(secondPage.hasMore == false)
         #expect(transport.recordedRequests().allSatisfy { $0.url?.host == "graph.microsoft.com" })
-    }
-}
-
-private final class OAuthMockHTTPTransportForGraph: HTTPTransport, Sendable {
-    private struct State {
-        var handler: @Sendable (URLRequest) throws -> (Data, HTTPURLResponse)
-        var requests: [URLRequest] = []
-    }
-
-    private let state: OSAllocatedUnfairLock<State>
-
-    init(handler: @escaping @Sendable (URLRequest) throws -> (Data, HTTPURLResponse)) {
-        self.state = OSAllocatedUnfairLock(initialState: State(handler: handler))
-    }
-
-    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        try state.withLock { s in
-            s.requests.append(request)
-            return try s.handler(request)
-        }
-    }
-
-    func recordedRequests() -> [URLRequest] {
-        state.withLock { $0.requests }
     }
 }

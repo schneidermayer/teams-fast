@@ -9,7 +9,7 @@ enum SnapshotRenderer {
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
 
-        let (coordinator, _) = AppCoordinator.makeDemoCoordinator(sameTenant: false)
+        let (coordinator, _) = AppCoordinator.makeDemoCoordinator()
         runAsyncSynchronously {
             await coordinator.loadAll()
             if let cedar = coordinator.orderedWorkspaces.first {
@@ -68,17 +68,6 @@ enum SnapshotRenderer {
         } catch {
             fputs("SnapshotRenderer: failed to write file: \(error)\n", stderr)
             return false
-        }
-    }
-
-    private static func runAsyncSynchronously(_ operation: @escaping @MainActor () async -> Void) {
-        var finished = false
-        Task { @MainActor in
-            await operation()
-            finished = true
-        }
-        while !finished {
-            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
         }
     }
 }

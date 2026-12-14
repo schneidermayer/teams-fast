@@ -4,16 +4,7 @@ import TeamsLiteCore
 
 extension AccountBadgeTone {
     var color: Color {
-        switch self {
-        case .pine:
-            return Color(red: 0.14, green: 0.56, blue: 0.39)
-        case .cobalt:
-            return Color(red: 0.18, green: 0.45, blue: 0.84)
-        case .amber:
-            return Color(red: 0.85, green: 0.52, blue: 0.12)
-        case .plum:
-            return Color(red: 0.56, green: 0.31, blue: 0.72)
-        }
+        Color(nsColor: nsColor)
     }
 
     var nsColor: NSColor {

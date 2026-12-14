@@ -35,7 +35,7 @@ public final class AccountWorkspace: Identifiable {
     @ObservationIgnored private var seenEventIDsByChat: [ChatID: Set<EventID>] = [:]
     @ObservationIgnored private var seenMessageIDsByChat: [ChatID: Set<MessageID>] = [:]
     @ObservationIgnored private var eventStreamTask: Task<Void, Never>?
-    @ObservationIgnored private var activeTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var activeTasks: [UUID: Task<Bool, Never>] = [:]
 
     public init(
         profile: AccountProfile,
@@ -77,14 +77,7 @@ public final class AccountWorkspace: Identifiable {
     }
 
     public var orderedConversations: [Conversation] {
-        var result: [Conversation] = []
-        result.reserveCapacity(conversations.count)
-        for kind in ConversationKind.allCases {
-            for conv in conversations where conv.kind == kind {
-                result.append(conv)
-            }
-        }
-        return result
+        ConversationKind.allCases.flatMap { conversations(of: $0) }
     }
 
     public var unreadConversationIDs: [ChatID] {
@@ -92,10 +85,7 @@ public final class AccountWorkspace: Identifiable {
     }
 
     public func conversation(for chatID: ChatID) -> Conversation? {
-        if let idx = conversationIndexByChatID[chatID], idx < conversations.count, conversations[idx].chatID == chatID {
-            return conversations[idx]
-        }
-        return conversations.first(where: { $0.chatID == chatID })
+        conversationIndexByChatID[chatID].map { conversations[$0] }
     }
 
     public func conversations(of kind: ConversationKind) -> [Conversation] {
@@ -118,7 +108,7 @@ public final class AccountWorkspace: Identifiable {
         if let cached = timelineCacheByChat[chatID] {
             return cached
         }
-        let all = messagesByChat[chatID] ?? []
+        let all = messages(for: chatID)
         guard !all.isEmpty else {
             timelineCacheByChat[chatID] = .empty
             return .empty
@@ -172,21 +162,14 @@ public final class AccountWorkspace: Identifiable {
     }
 
     public func setDraftText(_ text: String, for chatID: ChatID) {
-        var current = draftsByChat[chatID] ?? DraftState()
-        current.text = text
-        draftsByChat[chatID] = current
+        guard draftsByChat[chatID]?.text != text else { return }
+        draftsByChat[chatID, default: DraftState()].text = text
         persistCacheIfConfigured()
     }
 
     public func setReplyingTo(_ messageID: MessageID?, for chatID: ChatID) {
-        var current = draftsByChat[chatID] ?? DraftState()
-        current.replyingToMessageID = messageID
-        draftsByChat[chatID] = current
-        if let messageID {
-            selectedThreadRootIDByChat[chatID] = messageID
-        } else {
-            selectedThreadRootIDByChat.removeValue(forKey: chatID)
-        }
+        selectedThreadRootIDByChat[chatID] = messageID
+        draftsByChat[chatID, default: DraftState()].replyingToMessageID = messageID
         persistCacheIfConfigured()
     }
 
@@ -209,16 +192,8 @@ public final class AccountWorkspace: Identifiable {
     }
 
     public func jumpToBottom(for chatID: ChatID) {
-        let lastID = messagesByChat[chatID]?.last?.messageID
-        scrollAnchorsByChat[chatID] = ScrollAnchor(
-            messageID: lastID,
-            offsetFromBottom: 0,
-            isPinnedToBottom: true
-        )
-        unseenBelowCountByChat[chatID] = 0
-        if selectedChatID == chatID {
-            markFocusedConversationReadIfVisible()
-        }
+        let anchor = ScrollAnchor(messageID: messagesByChat[chatID]?.last?.messageID)
+        updateScrollAnchor(anchor, for: chatID)
     }
 
     public func unseenBelowCount(for chatID: ChatID) -> Int {
@@ -252,7 +227,7 @@ public final class AccountWorkspace: Identifiable {
 
         let step = direction == .next ? 1 : -1
         for offset in 1...count {
-            let candidateIdx = ((startIndex + offset * step) % count + count) % count
+            let candidateIdx = (startIndex + offset * step + count) % count
             let candidate = ordered[candidateIdx]
             if candidate.unreadCount > 0 {
                 return candidate.chatID
@@ -262,29 +237,21 @@ public final class AccountWorkspace: Identifiable {
     }
 
     public func markConversationRead(_ chatID: ChatID) {
-        guard !isSignedOut, let index = conversationIndex(for: chatID) else { return }
-        if let latestID = messagesByChat[chatID]?.last?.messageID {
-            conversations[index].lastReadMessageID = latestID
-        }
-        if conversations[index].unreadCount != 0 {
-            conversations[index].unreadCount = 0
-        }
-        unseenBelowCountByChat[chatID] = 0
+        guard !isSignedOut, conversationIndexByChatID[chatID] != nil else { return }
+        markRead(chatID)
         persistCacheIfConfigured()
     }
 
     public func searchMessages(matching query: String, limit: Int = 50) -> [MessageSearchResult] {
         guard !isSignedOut else { return [] }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return [] }
+        guard !trimmed.isEmpty, limit > 0 else { return [] }
 
         var matches: [MessageSearchResult] = []
         for conversation in conversations {
-            let messages = messagesByChat[conversation.chatID] ?? []
-            for message in messages {
-                let bodyMatches = message.body.localizedCaseInsensitiveContains(trimmed)
-                let senderMatches = message.senderName.localizedCaseInsensitiveContains(trimmed)
-                guard bodyMatches || senderMatches else { continue }
+            for message in messages(for: conversation.chatID) {
+                guard message.body.localizedCaseInsensitiveContains(trimmed) ||
+                      message.senderName.localizedCaseInsensitiveContains(trimmed) else { continue }
 
                 let destination = Destination(
                     accountID: accountID,
@@ -309,17 +276,8 @@ public final class AccountWorkspace: Identifiable {
             }
         }
 
-        matches.sort { lhs, rhs in
-            if lhs.timestamp != rhs.timestamp {
-                return lhs.timestamp > rhs.timestamp
-            }
-            return lhs.id.messageID.rawValue > rhs.id.messageID.rawValue
-        }
-
-        if matches.count > limit {
-            return Array(matches.prefix(limit))
-        }
-        return matches
+        matches.sort(by: MessageSearchResult.newestFirst)
+        return Array(matches.prefix(limit))
     }
 
     // MARK: - Loading & Lifecycle
@@ -340,7 +298,7 @@ public final class AccountWorkspace: Identifiable {
             guard !isSignedOut, sessionGeneration == targetGeneration else { return }
 
             setConversations(loadedConversations)
-            if selectedChatID == nil || conversationIndex(for: selectedChatID!) == nil {
+            if selectedConversation == nil {
                 selectedChatID = loadedConversations.first?.chatID
             }
 
@@ -350,10 +308,7 @@ public final class AccountWorkspace: Identifiable {
                     sessionGeneration: targetGeneration,
                     chatID: conversation.chatID
                 )
-                let page = try await service.fetchMessages(for: destination, limit: 200)
-                guard !isSignedOut, sessionGeneration == targetGeneration else { return }
-                mergeLoadedMessages(page.messages, into: destination.chatID)
-                hasMoreMessagesByChat[destination.chatID] = page.hasMore
+                try await loadPage(for: destination)
             }
 
             connectionState = .connected
@@ -361,14 +316,8 @@ public final class AccountWorkspace: Identifiable {
             lastErrorMessage = nil
             markFocusedConversationReadIfVisible()
             persistCacheIfConfigured()
-        } catch is CancellationError {
-            return
-        } catch let error as ChatServiceError {
-            guard !isSignedOut, sessionGeneration == targetGeneration else { return }
-            applyServiceError(error)
         } catch {
-            guard !isSignedOut, sessionGeneration == targetGeneration else { return }
-            lastErrorMessage = error.localizedDescription
+            handleLoadError(error, generation: targetGeneration)
         }
     }
 
@@ -381,11 +330,8 @@ public final class AccountWorkspace: Identifiable {
     }
 
     public func loadOlderMessages(for chatID: ChatID) async {
-        guard !isSignedOut else { return }
-        guard !(isLoadingOlderByChat[chatID] ?? false) else { return }
-        guard hasMoreMessagesByChat[chatID] == true else { return }
+        guard !isSignedOut, !isLoadingOlderMessages(for: chatID), hasMoreMessages(for: chatID) else { return }
 
-        // Capture full destination and oldest loaded message BEFORE awaiting.
         let destination = Destination(
             accountID: accountID,
             sessionGeneration: sessionGeneration,
@@ -393,29 +339,20 @@ public final class AccountWorkspace: Identifiable {
         )
         let oldestMessageID = messagesByChat[chatID]?.first?.messageID
         isLoadingOlderByChat[chatID] = true
-        defer { isLoadingOlderByChat[chatID] = false }
+        defer { isLoadingOlderByChat[chatID] = nil }
 
         do {
-            let page = try await service.fetchMessages(for: destination, limit: 50, before: oldestMessageID)
-            guard !isSignedOut, sessionGeneration == destination.sessionGeneration else { return }
-            mergeLoadedMessages(page.messages, into: destination.chatID)
-            hasMoreMessagesByChat[destination.chatID] = page.hasMore
+            try await loadPage(for: destination, limit: 50, before: oldestMessageID)
             persistCacheIfConfigured()
-        } catch is CancellationError {
-            return
-        } catch let error as ChatServiceError {
-            guard !isSignedOut, sessionGeneration == destination.sessionGeneration else { return }
-            applyServiceError(error)
         } catch {
-            guard !isSignedOut, sessionGeneration == destination.sessionGeneration else { return }
-            lastErrorMessage = error.localizedDescription
+            handleLoadError(error, generation: destination.sessionGeneration)
         }
     }
 
     public func refresh() async {
         guard !isSignedOut else { return }
         await reconnect()
-        if let chatID = selectedChatID {
+        if !isSignedOut, connectionState.isConnected, let chatID = selectedConversation?.chatID {
             let destination = Destination(
                 accountID: accountID,
                 sessionGeneration: sessionGeneration,
@@ -427,13 +364,11 @@ public final class AccountWorkspace: Identifiable {
 
     public func selectConversation(_ chatID: ChatID, threadRootMessageID: MessageID? = nil) {
         guard !isSignedOut else { return }
-        guard conversationIndex(for: chatID) != nil else { return }
+        guard conversationIndexByChatID[chatID] != nil else { return }
         selectedChatID = chatID
         if let threadRootMessageID {
             selectedThreadRootIDByChat[chatID] = threadRootMessageID
-            var currentDraft = draftsByChat[chatID] ?? DraftState()
-            currentDraft.replyingToMessageID = threadRootMessageID
-            draftsByChat[chatID] = currentDraft
+            draftsByChat[chatID, default: DraftState()].replyingToMessageID = threadRootMessageID
         }
 
         if messagesByChat[chatID] == nil {
@@ -443,12 +378,11 @@ public final class AccountWorkspace: Identifiable {
                 chatID: chatID
             )
             let taskID = UUID()
-            let task = Task { [weak self] in
-                guard let self else { return }
-                await self.fetchMessages(for: destination)
-                self.activeTasks.removeValue(forKey: taskID)
+            activeTasks[taskID] = Task { [weak self] in
+                guard let self else { return false }
+                defer { self.activeTasks[taskID] = nil }
+                return await self.fetchMessages(for: destination)
             }
-            activeTasks[taskID] = task
         }
 
         markFocusedConversationReadIfVisible()
@@ -461,9 +395,13 @@ public final class AccountWorkspace: Identifiable {
         if let anchor = scrollAnchorsByChat[chatID], !anchor.isPinnedToBottom {
             return
         }
-        guard let index = conversationIndex(for: chatID) else { return }
+        markRead(chatID)
+    }
 
-        if let latestID = messagesByChat[chatID]?.last?.messageID {
+    private func markRead(_ chatID: ChatID) {
+        guard let index = conversationIndexByChatID[chatID] else { return }
+        if let latestID = messagesByChat[chatID]?.last?.messageID,
+           conversations[index].lastReadMessageID != latestID {
             conversations[index].lastReadMessageID = latestID
         }
         if conversations[index].unreadCount != 0 {
@@ -480,40 +418,35 @@ public final class AccountWorkspace: Identifiable {
     public func sendDraft(for chatID: ChatID) -> Task<Bool, Never>? {
         guard !isSignedOut else { return nil }
         let currentDraft = draft(for: chatID)
-        let trimmed = currentDraft.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
+        guard !currentDraft.isEmpty else { return nil }
 
-        // Capture full destination and body BEFORE starting async work.
         let destination = Destination(
             accountID: accountID,
             sessionGeneration: sessionGeneration,
             chatID: chatID,
             threadRootMessageID: currentDraft.replyingToMessageID
         )
-        let body = currentDraft.text
-        let command = SendReplyCommand(destination: destination, body: body)
+        let command = SendReplyCommand(destination: destination, body: currentDraft.text)
 
-        draftsByChat[chatID] = DraftState(text: "", replyingToMessageID: nil)
-        selectedThreadRootIDByChat.removeValue(forKey: chatID)
+        draftsByChat[chatID] = DraftState()
+        selectedThreadRootIDByChat[chatID] = nil
         lastErrorMessage = nil
 
-        let pending = PendingSend(id: command.id, destination: destination, body: body)
-        pendingSends.append(pending)
+        pendingSends.append(PendingSend(id: command.id, destination: destination, body: command.body))
 
-        let taskID = command.id
         let sendTask = Task<Bool, Never> { [weak self] in
             guard let self else { return false }
             defer {
-                self.activeTasks.removeValue(forKey: taskID)
+                self.activeTasks[command.id] = nil
+                self.pendingSends.removeAll { $0.id == command.id }
             }
             do {
                 let sentMessage = try await self.service.sendReply(command)
                 guard !self.isSignedOut, self.sessionGeneration == destination.sessionGeneration else {
                     return false
                 }
-                self.pendingSends.removeAll { $0.id == command.id }
                 self.appendMessageIfNew(sentMessage, into: destination.chatID)
-                if let index = self.conversationIndex(for: destination.chatID) {
+                if let index = self.conversationIndexByChatID[destination.chatID] {
                     self.conversations[index].lastActivityAt = sentMessage.timestamp
                     if self.isConversationFocused(destination.conversationKey) {
                         self.conversations[index].lastReadMessageID = sentMessage.messageID
@@ -523,29 +456,22 @@ public final class AccountWorkspace: Identifiable {
                 self.lastErrorMessage = nil
                 self.persistCacheIfConfigured()
                 return true
-            } catch is CancellationError {
-                return false
             } catch {
                 guard !self.isSignedOut, self.sessionGeneration == destination.sessionGeneration else {
                     return false
                 }
-                self.pendingSends.removeAll { $0.id == command.id }
-                self.lastErrorMessage = error.localizedDescription
+                if !(error is CancellationError) { self.lastErrorMessage = error.localizedDescription }
 
-                // Restore failed draft ONLY if the user has not typed a newer edit in this chat.
-                let latestDraft = self.draftsByChat[destination.chatID] ?? DraftState()
-                if latestDraft.isEmpty {
-                    self.draftsByChat[destination.chatID] = DraftState(
-                        text: body,
-                        replyingToMessageID: destination.threadRootMessageID
-                    )
+                if self.draft(for: chatID).isEmpty {
+                    self.draftsByChat[chatID] = currentDraft
+                    self.selectedThreadRootIDByChat[chatID] = currentDraft.replyingToMessageID
                 }
                 self.persistCacheIfConfigured()
                 return false
             }
         }
 
-        activeTasks[taskID] = Task { _ = await sendTask.value }
+        activeTasks[command.id] = sendTask
         return sendTask
     }
 
@@ -556,13 +482,11 @@ public final class AccountWorkspace: Identifiable {
         in chatID: ChatID
     ) -> Task<Bool, Never>? {
         guard !isSignedOut else { return nil }
-        guard let list = messagesByChat[chatID],
-              let messageIndex = list.firstIndex(where: { $0.messageID == messageID })
+        guard let message = messagesByChat[chatID]?.first(where: { $0.messageID == messageID })
         else {
             return nil
         }
 
-        // Capture destination and reactor BEFORE starting async work.
         let destination = Destination(
             accountID: accountID,
             sessionGeneration: sessionGeneration,
@@ -577,7 +501,7 @@ public final class AccountWorkspace: Identifiable {
             reactor: reactor
         )
 
-        let wasPresent = list[messageIndex].reactions.first(where: { $0.emoji == emoji })?.contains(userID: reactor.userID) ?? false
+        let wasPresent = message.hasReaction(emoji, from: reactor.userID)
         applyLocalReactionMutation(
             chatID: chatID,
             messageID: messageID,
@@ -586,12 +510,9 @@ public final class AccountWorkspace: Identifiable {
             isAdded: !wasPresent
         )
 
-        let taskID = command.id
         let task = Task<Bool, Never> { [weak self] in
             guard let self else { return false }
-            defer {
-                self.activeTasks.removeValue(forKey: taskID)
-            }
+            defer { self.activeTasks[command.id] = nil }
             do {
                 let updated = try await self.service.toggleReaction(command)
                 guard !self.isSignedOut, self.sessionGeneration == destination.sessionGeneration else {
@@ -601,13 +522,10 @@ public final class AccountWorkspace: Identifiable {
                 self.lastErrorMessage = nil
                 self.persistCacheIfConfigured()
                 return true
-            } catch is CancellationError {
-                return false
             } catch {
                 guard !self.isSignedOut, self.sessionGeneration == destination.sessionGeneration else {
                     return false
                 }
-                // Roll back optimistic mutation on failure.
                 self.applyLocalReactionMutation(
                     chatID: destination.chatID,
                     messageID: messageID,
@@ -615,12 +533,12 @@ public final class AccountWorkspace: Identifiable {
                     reactor: reactor,
                     isAdded: wasPresent
                 )
-                self.lastErrorMessage = error.localizedDescription
+                if !(error is CancellationError) { self.lastErrorMessage = error.localizedDescription }
                 return false
             }
         }
 
-        activeTasks[taskID] = Task { _ = await task.value }
+        activeTasks[command.id] = task
         return task
     }
 
@@ -638,31 +556,19 @@ public final class AccountWorkspace: Identifiable {
             )
             guard !isSignedOut, sessionGeneration == targetGeneration else { return }
 
-            var merged: [Conversation] = []
-            merged.reserveCapacity(refreshed.count)
-            for conv in refreshed {
-                if let existing = conversation(for: conv.chatID) {
-                    var updated = conv
-                    updated.unreadCount = existing.unreadCount
-                    updated.lastReadMessageID = existing.lastReadMessageID
-                    merged.append(updated)
-                } else {
-                    merged.append(conv)
-                }
-            }
-            setConversations(merged)
+            setConversations(refreshed.map { conversation in
+                guard let existing = self.conversation(for: conversation.chatID) else { return conversation }
+                var updated = conversation
+                updated.unreadCount = existing.unreadCount
+                updated.lastReadMessageID = existing.lastReadMessageID
+                return updated
+            })
             connectionState = .connected
             lastErrorMessage = nil
             isLoaded = true
             persistCacheIfConfigured()
-        } catch is CancellationError {
-            return
-        } catch let error as ChatServiceError {
-            guard !isSignedOut, sessionGeneration == targetGeneration else { return }
-            applyServiceError(error)
         } catch {
-            guard !isSignedOut, sessionGeneration == targetGeneration else { return }
-            lastErrorMessage = error.localizedDescription
+            handleLoadError(error, generation: targetGeneration)
         }
     }
 
@@ -719,10 +625,7 @@ public final class AccountWorkspace: Identifiable {
         case .reactionUpdated(let messageKey, let emoji, let reactor, let isAdded):
             guard messageKey.accountID == accountID else { return }
             let chatID = messageKey.chatID
-            if seenEventIDsByChat[chatID, default: []].contains(event.eventID) {
-                return
-            }
-            seenEventIDsByChat[chatID, default: []].insert(event.eventID)
+            guard seenEventIDsByChat[chatID, default: []].insert(event.eventID).inserted else { return }
             applyLocalReactionMutation(
                 chatID: chatID,
                 messageID: messageKey.messageID,
@@ -736,18 +639,10 @@ public final class AccountWorkspace: Identifiable {
             guard message.key.accountID == accountID else { return }
             let chatID = message.key.chatID
 
-            if seenEventIDsByChat[chatID, default: []].contains(event.eventID) {
-                return
-            }
-            if seenMessageIDsByChat[chatID, default: []].contains(message.messageID) {
-                seenEventIDsByChat[chatID, default: []].insert(event.eventID)
-                return
-            }
+            guard seenEventIDsByChat[chatID, default: []].insert(event.eventID).inserted,
+                  appendMessageIfNew(message, into: chatID) else { return }
 
-            seenEventIDsByChat[chatID, default: []].insert(event.eventID)
-            appendMessageIfNew(message, into: chatID)
-
-            if let index = conversationIndex(for: chatID) {
+            if let index = conversationIndexByChatID[chatID] {
                 conversations[index].lastActivityAt = message.timestamp
                 let conversationTitle = conversations[index].title
 
@@ -757,7 +652,6 @@ public final class AccountWorkspace: Identifiable {
                         conversations[index].lastReadMessageID = message.messageID
                         conversations[index].unreadCount = 0
                     } else {
-                        // Preserve reading position while scrolled up; track unseen messages below.
                         unseenBelowCountByChat[chatID, default: 0] += 1
                     }
                 } else {
@@ -786,33 +680,23 @@ public final class AccountWorkspace: Identifiable {
 
     // MARK: - Private Helpers
 
-    private func conversationIndex(for chatID: ChatID) -> Int? {
-        if let idx = conversationIndexByChatID[chatID], idx < conversations.count, conversations[idx].chatID == chatID {
-            return idx
-        }
-        return conversations.firstIndex(where: { $0.chatID == chatID })
-    }
-
     private func setConversations(_ newList: [Conversation]) {
         conversations = newList
-        var map: [ChatID: Int] = [:]
-        map.reserveCapacity(newList.count)
-        for (idx, conv) in newList.enumerated() {
-            map[conv.chatID] = idx
+        conversationIndexByChatID.removeAll(keepingCapacity: true)
+        for (index, conversation) in newList.enumerated() {
+            conversationIndexByChatID[conversation.chatID] = index
         }
-        conversationIndexByChatID = map
     }
 
-    private func applyServiceError(_ error: ChatServiceError) {
-        switch error {
-        case .unavailable(let reason):
-            connectionState = .unavailable(reason)
-            lastErrorMessage = reason
-        case .rateLimited:
-            connectionState = .unavailable(error.localizedDescription)
-            lastErrorMessage = error.localizedDescription
+    private func handleLoadError(_ error: Error, generation: SessionGeneration) {
+        guard !(error is CancellationError), !isSignedOut, generation == sessionGeneration else { return }
+        let message = error.localizedDescription
+        lastErrorMessage = message
+        switch error as? ChatServiceError {
+        case .unavailable, .rateLimited:
+            connectionState = .unavailable(message)
         default:
-            lastErrorMessage = error.localizedDescription
+            break
         }
     }
 
@@ -827,70 +711,54 @@ public final class AccountWorkspace: Identifiable {
         }
     }
 
-    private func fetchMessages(for destination: Destination) async {
+    @discardableResult
+    private func fetchMessages(for destination: Destination) async -> Bool {
         do {
-            let page = try await service.fetchMessages(for: destination, limit: 200)
-            guard !isSignedOut, sessionGeneration == destination.sessionGeneration else { return }
-            mergeLoadedMessages(page.messages, into: destination.chatID)
-            hasMoreMessagesByChat[destination.chatID] = page.hasMore
+            try await loadPage(for: destination)
             markFocusedConversationReadIfVisible()
             persistCacheIfConfigured()
-        } catch is CancellationError {
-            return
-        } catch let error as ChatServiceError {
-            guard !isSignedOut, sessionGeneration == destination.sessionGeneration else { return }
-            applyServiceError(error)
+            return true
         } catch {
-            guard !isSignedOut, sessionGeneration == destination.sessionGeneration else { return }
-            lastErrorMessage = error.localizedDescription
+            handleLoadError(error, generation: destination.sessionGeneration)
+            return false
         }
+    }
+
+    private func loadPage(for destination: Destination, limit: Int = 200, before messageID: MessageID? = nil) async throws {
+        let page = try await service.fetchMessages(for: destination, limit: limit, before: messageID)
+        guard !isSignedOut, sessionGeneration == destination.sessionGeneration else { throw CancellationError() }
+        mergeLoadedMessages(page.messages, into: destination.chatID)
+        hasMoreMessagesByChat[destination.chatID] = page.hasMore
     }
 
     private func mergeLoadedMessages(_ incoming: [ChatMessage], into chatID: ChatID) {
-        var existing = messagesByChat[chatID] ?? []
-        var seen = seenMessageIDsByChat[chatID] ?? Set(existing.map(\.messageID))
-        var changed = false
-        for message in incoming where message.key.accountID == accountID {
-            if seen.insert(message.messageID).inserted {
-                existing.append(message)
-                changed = true
-            }
+        let key = ConversationKey(accountID: accountID, chatID: chatID)
+        let additions = incoming.filter {
+            $0.key.conversationKey == key && seenMessageIDsByChat[chatID, default: []].insert($0.messageID).inserted
         }
-        if changed || messagesByChat[chatID] == nil {
-            existing.sort { lhs, rhs in
-                if lhs.timestamp != rhs.timestamp {
-                    return lhs.timestamp < rhs.timestamp
-                }
-                return lhs.messageID.rawValue < rhs.messageID.rawValue
-            }
-            seenMessageIDsByChat[chatID] = seen
-            messagesByChat[chatID] = existing
-            timelineCacheByChat.removeValue(forKey: chatID)
-            timelineRevision &+= 1
-        }
+        guard !additions.isEmpty || messagesByChat[chatID] == nil else { return }
+        var messages = messagesByChat[chatID] ?? []
+        messages.append(contentsOf: additions)
+        messages.sort { ($0.timestamp, $0.messageID.rawValue) < ($1.timestamp, $1.messageID.rawValue) }
+        messagesByChat[chatID] = messages
+        invalidateTimeline(for: chatID)
     }
 
-    private func appendMessageIfNew(_ message: ChatMessage, into chatID: ChatID) {
-        guard message.key.accountID == accountID else { return }
-        var seen = seenMessageIDsByChat[chatID] ?? Set((messagesByChat[chatID] ?? []).map(\.messageID))
-        guard seen.insert(message.messageID).inserted else { return }
-        seenMessageIDsByChat[chatID] = seen
+    @discardableResult
+    private func appendMessageIfNew(_ message: ChatMessage, into chatID: ChatID) -> Bool {
+        guard message.key.accountID == accountID, message.key.chatID == chatID,
+              seenMessageIDsByChat[chatID, default: []].insert(message.messageID).inserted else { return false }
         messagesByChat[chatID, default: []].append(message)
-        timelineCacheByChat.removeValue(forKey: chatID)
-        timelineRevision &+= 1
+        invalidateTimeline(for: chatID)
+        return true
     }
 
     private func replaceMessage(_ updated: ChatMessage, in chatID: ChatID) {
-        guard updated.key.accountID == accountID,
-              var list = messagesByChat[chatID],
-              let idx = list.firstIndex(where: { $0.messageID == updated.messageID })
-        else {
-            return
-        }
-        list[idx] = updated
-        messagesByChat[chatID] = list
-        timelineCacheByChat.removeValue(forKey: chatID)
-        timelineRevision &+= 1
+        guard updated.key.accountID == accountID, updated.key.chatID == chatID,
+              let index = messagesByChat[chatID]?.firstIndex(where: { $0.messageID == updated.messageID })
+        else { return }
+        messagesByChat[chatID]?[index] = updated
+        invalidateTimeline(for: chatID)
     }
 
     private func applyLocalReactionMutation(
@@ -900,29 +768,13 @@ public final class AccountWorkspace: Identifiable {
         reactor: ReactionReactor,
         isAdded: Bool
     ) {
-        guard var list = messagesByChat[chatID],
-              let idx = list.firstIndex(where: { $0.messageID == messageID })
-        else {
-            return
-        }
-        var message = list[idx]
-        if isAdded {
-            if let rIdx = message.reactions.firstIndex(where: { $0.emoji == emoji }) {
-                if !message.reactions[rIdx].contains(userID: reactor.userID) {
-                    message.reactions[rIdx].reactors.append(reactor)
-                }
-            } else {
-                message.reactions.append(MessageReaction(emoji: emoji, reactors: [reactor]))
-            }
-        } else if let rIdx = message.reactions.firstIndex(where: { $0.emoji == emoji }) {
-            message.reactions[rIdx].reactors.removeAll { $0.userID == reactor.userID }
-            if message.reactions[rIdx].reactors.isEmpty {
-                message.reactions.remove(at: rIdx)
-            }
-        }
-        list[idx] = message
-        messagesByChat[chatID] = list
-        timelineCacheByChat.removeValue(forKey: chatID)
+        guard let index = messagesByChat[chatID]?.firstIndex(where: { $0.messageID == messageID }) else { return }
+        messagesByChat[chatID]?[index].setReaction(emoji, from: reactor, isAdded: isAdded)
+        invalidateTimeline(for: chatID)
+    }
+
+    private func invalidateTimeline(for chatID: ChatID) {
+        timelineCacheByChat[chatID] = nil
         timelineRevision &+= 1
     }
 

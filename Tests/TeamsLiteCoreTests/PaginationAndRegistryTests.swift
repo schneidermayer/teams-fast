@@ -3,43 +3,11 @@ import os
 import Testing
 @testable import TeamsLiteCore
 
-private final class RegistryMockHTTPTransport: HTTPTransport, Sendable {
-    private struct State {
-        var handler: @Sendable (URLRequest) throws -> (Data, HTTPURLResponse)
-        var requests: [URLRequest] = []
-    }
-
-    private let state: OSAllocatedUnfairLock<State>
-
-    init(handler: @escaping @Sendable (URLRequest) throws -> (Data, HTTPURLResponse)) {
-        self.state = OSAllocatedUnfairLock(initialState: State(handler: handler))
-    }
-
-    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        try state.withLock { s in
-            s.requests.append(request)
-            return try s.handler(request)
-        }
-    }
-
-    func recordedRequests() -> [URLRequest] {
-        state.withLock { $0.requests }
-    }
-}
-
 @Suite("Message Pagination, Account Registry Persistence, and Reconnect")
 struct PaginationAndRegistryTests {
-    private func makeTempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("teams-lite-registry-tests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
     @Test("loadOlderMessages prepends earlier pages chronologically, deduplicates, and updates hasMore")
     @MainActor
     func workspacePaginationLoadsOlderHistory() async throws {
-        // Seed 260 messages so initial load (limit 200) leaves 60 older messages.
         let pair = DemoFixtures.makeBenchmarkPair(conversationsPerAccount: 1, messagesPerConversation: 260)
         let (coordinator, _) = AppCoordinator.makeCoordinator(from: [pair.cedar])
         await coordinator.loadAll()
@@ -50,17 +18,14 @@ struct PaginationAndRegistryTests {
         #expect(workspace.messages(for: chatID).count == 200)
         #expect(workspace.hasMoreMessages(for: chatID) == true)
 
-        // First older page (+50 -> 250, still 10 remaining)
         await workspace.loadOlderMessages(for: chatID)
         #expect(workspace.messages(for: chatID).count == 250)
         #expect(workspace.hasMoreMessages(for: chatID) == true)
 
-        // Second older page (+10 -> 260, no more)
         await workspace.loadOlderMessages(for: chatID)
         #expect(workspace.messages(for: chatID).count == 260)
         #expect(workspace.hasMoreMessages(for: chatID) == false)
 
-        // Messages remain strictly chronologically ordered without duplicates.
         let loaded = workspace.messages(for: chatID)
         let uniqueIDs = Set(loaded.map(\.messageID))
         #expect(uniqueIDs.count == 260)
@@ -76,10 +41,10 @@ struct PaginationAndRegistryTests {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let credStore = InMemoryCredentialStore()
-        let cacheStore = FileAccountCacheStore(baseDirectory: tempDir)
+        let cacheStore = FileAccountCacheStore(baseDirectory: tempDir, now: { DemoFixtures.baseDate })
         let registry = FileAccountRegistryStore(baseDirectory: tempDir)
 
-        let transport = RegistryMockHTTPTransport { request in
+        let transport = MockHTTPTransport { request in
             let url = try #require(request.url)
             let json: String
             if url.path.hasSuffix("/me/chats") {
@@ -131,7 +96,6 @@ struct PaginationAndRegistryTests {
             refreshToken: "secret-refresh-token-xyz"
         )
 
-        // Session 1: connect and load initial data into cache.
         let coordinator1 = AppCoordinator(
             credentialStore: credStore,
             cacheStore: cacheStore,
@@ -146,7 +110,6 @@ struct PaginationAndRegistryTests {
         await ws1.loadInitial()
         #expect(ws1.messages(for: ChatID("chat-live-1")).first?.body == "Persisted live message")
 
-        // Verify registry permissions (0700 dir, 0600 file) and zero token leakage in registry file.
         let dirAttrs = try FileManager.default.attributesOfItem(atPath: tempDir.path)
         let fileAttrs = try FileManager.default.attributesOfItem(atPath: registry.registryFileURL.path)
         #expect((dirAttrs[.posixPermissions] as? NSNumber)?.intValue == 0o700)
@@ -155,7 +118,7 @@ struct PaginationAndRegistryTests {
         #expect(!rawRegistryText.contains("secret-access-token-xyz"))
         #expect(!rawRegistryText.contains("secret-refresh-token-xyz"))
 
-        // Session 2: restore persisted accounts -> zero network calls, hydrated from cache.
+        // Simulate a fresh launch with the same stores.
         let requestCountBeforeRestore = transport.recordedRequests().count
         let coordinator2 = AppCoordinator(
             credentialStore: credStore,
@@ -169,7 +132,6 @@ struct PaginationAndRegistryTests {
         #expect(restoredWS.conversations.first?.title == "Engineering")
         #expect(restoredWS.messages(for: ChatID("chat-live-1")).first?.body == "Persisted live message")
 
-        // Removing the account deletes registry entry, credentials, and cache atomically.
         coordinator2.removeAccount(accountID)
         #expect(try registry.loadAll().isEmpty)
         #expect(try credStore.load(for: accountID) == nil)
@@ -181,7 +143,7 @@ struct PaginationAndRegistryTests {
     func reconnectAccountRefreshesLiveWorkspace() async throws {
         let credStore = InMemoryCredentialStore()
         let attempt = OSAllocatedUnfairLock<Int>(initialState: 0)
-        let transport = RegistryMockHTTPTransport { request in
+        let transport = MockHTTPTransport { request in
             let current = attempt.withLock { value -> Int in
                 value += 1
                 return value

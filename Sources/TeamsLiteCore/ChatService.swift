@@ -11,16 +11,12 @@ public enum ChatServiceError: Error, Equatable, Sendable, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .unavailable(let reason):
+        case .unavailable(let reason), .sendFailed(let reason), .readOnlyMode(let reason):
             return reason
         case .conversationNotFound(let chatID):
             return "Conversation \(chatID.rawValue) was not found."
         case .messageNotFound(let messageID):
             return "Message \(messageID.rawValue) was not found."
-        case .sendFailed(let reason):
-            return reason
-        case .readOnlyMode(let reason):
-            return reason
         case .rateLimited(let retryAfterSeconds):
             if let seconds = retryAfterSeconds {
                 return "Rate limited by service — retry after \(seconds)s."

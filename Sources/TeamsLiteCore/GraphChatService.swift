@@ -12,7 +12,7 @@ public struct GraphClientConfiguration: Equatable, Sendable, Codable {
         tenantID: String,
         scopes: [String] = ["Chat.Read"],
         allowSend: Bool = false,
-        baseURL: URL = URL(string: "https://graph.microsoft.com/v1.0")!
+        baseURL: URL = EntraOAuthConfiguration.defaultGraphBaseURL
     ) {
         self.clientID = clientID
         self.tenantID = tenantID
@@ -81,7 +81,7 @@ public actor GraphChatService: ChatService {
 
     private let tokenProvider: any GraphTokenProvider
     private let transport: any HTTPTransport
-    private var cachedMessagesByChat: [ChatID: [ChatMessage]] = [:]
+    private var cachedMessagesByChat: [ChatID: [MessageID: ChatMessage]] = [:]
     private var nextLinkByChat: [ChatID: URL] = [:]
 
     public init(
@@ -100,47 +100,27 @@ public actor GraphChatService: ChatService {
         accountID: AccountID,
         sessionGeneration: SessionGeneration
     ) async throws -> [Conversation] {
-        try Task.checkCancellation()
-        guard accountID == profile.id else {
-            throw ChatServiceError.unavailable("Account mismatch for Graph service.")
-        }
+        try checkAccount(accountID)
 
-        let url = configuration.baseURL
-            .appendingPathComponent("me")
-            .appendingPathComponent("chats")
-        var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        components?.queryItems = [
+        let url = chatsURL.appending(queryItems: [
             URLQueryItem(name: "$top", value: "50"),
             URLQueryItem(name: "$expand", value: "members"),
-        ]
-        guard let requestURL = components?.url else {
-            throw ChatServiceError.unavailable("Invalid Graph chats endpoint.")
-        }
-
-        let data = try await performGET(url: requestURL)
+        ])
+        let data = try await performGET(url: url)
         let response = try decode(GraphListResponse<GraphChatDTO>.self, from: data)
         let now = Date()
 
         return response.value.map { dto in
-            let kind: ConversationKind
-            switch dto.chatType?.lowercased() {
-            case "oneonone":
-                kind = .direct
-            case "group", "meeting":
-                kind = .group
-            default:
-                kind = .group
-            }
-
-            let members = dto.members ?? []
-            let participants: [String] = members.compactMap { member in
-                let name = member.displayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                return name.isEmpty ? nil : name
-            }
-            let otherMembers: [String] = members.compactMap { member in
-                guard member.userId != profile.userID.rawValue else { return nil }
-                let name = member.displayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                return name.isEmpty ? nil : name
+            let kind: ConversationKind = dto.chatType?.lowercased() == "oneonone" ? .direct : .group
+            var participants: [String] = []
+            var otherMembers: [String] = []
+            for member in dto.members ?? [] {
+                guard let name = member.displayName?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !name.isEmpty else { continue }
+                participants.append(name)
+                if member.userId != profile.userID.rawValue {
+                    otherMembers.append(name)
+                }
             }
 
             let title: String
@@ -161,8 +141,7 @@ public actor GraphChatService: ChatService {
             }
 
             let updatedDate = parseISO8601(dto.lastUpdatedDateTime)
-            let createdDate = parseISO8601(dto.createdDateTime)
-            let activityDate = updatedDate ?? createdDate ?? now
+            let activityDate = updatedDate ?? parseISO8601(dto.createdDateTime) ?? now
 
             let unreadCount: Int
             if let updatedDate,
@@ -181,8 +160,7 @@ public actor GraphChatService: ChatService {
                 subtitle: dto.chatType,
                 participants: participants,
                 lastActivityAt: activityDate,
-                unreadCount: unreadCount,
-                lastReadMessageID: nil
+                unreadCount: unreadCount
             )
         }
     }
@@ -196,10 +174,7 @@ public actor GraphChatService: ChatService {
         limit: Int,
         before messageID: MessageID?
     ) async throws -> MessagePage {
-        try Task.checkCancellation()
-        guard destination.accountID == profile.id else {
-            throw ChatServiceError.unavailable("Account mismatch for Graph service.")
-        }
+        try checkAccount(destination.accountID)
 
         let requestURL: URL
         if messageID != nil {
@@ -217,17 +192,9 @@ public actor GraphChatService: ChatService {
             requestURL = nextLink
         } else {
             let capped = max(1, min(limit, 50))
-            let url = configuration.baseURL
-                .appendingPathComponent("me")
-                .appendingPathComponent("chats")
-                .appendingPathComponent(destination.chatID.rawValue)
-                .appendingPathComponent("messages")
-            var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-            components?.queryItems = [URLQueryItem(name: "$top", value: String(capped))]
-            guard let builtURL = components?.url else {
-                throw ChatServiceError.unavailable("Invalid Graph messages endpoint.")
-            }
-            requestURL = builtURL
+            requestURL = messagesURL(for: destination.chatID).appending(queryItems: [
+                URLQueryItem(name: "$top", value: String(capped)),
+            ])
         }
 
         let data = try await performGET(url: requestURL)
@@ -276,13 +243,9 @@ public actor GraphChatService: ChatService {
             nextLinkByChat.removeValue(forKey: destination.chatID)
         }
 
-        var merged = cachedMessagesByChat[destination.chatID] ?? []
-        var seen = Set(merged.map(\.messageID))
-        for msg in parsed where seen.insert(msg.messageID).inserted {
-            merged.append(msg)
+        for message in parsed {
+            cachedMessagesByChat[destination.chatID, default: [:]][message.messageID] = message
         }
-        merged.sort { $0.timestamp < $1.timestamp }
-        cachedMessagesByChat[destination.chatID] = merged
 
         return MessagePage(
             conversationKey: destination.conversationKey,
@@ -292,8 +255,11 @@ public actor GraphChatService: ChatService {
     }
 
     public func fetchThread(for destination: Destination, rootMessageID: MessageID) async throws -> [ChatMessage] {
-        let cached = cachedMessagesByChat[destination.chatID] ?? []
-        return cached.filter { $0.messageID == rootMessageID || $0.parentMessageID == rootMessageID }
+        try checkAccount(destination.accountID)
+        guard let cached = cachedMessagesByChat[destination.chatID] else { return [] }
+        return cached.values
+            .filter { $0.messageID == rootMessageID || $0.parentMessageID == rootMessageID }
+            .sorted { ($0.timestamp, $0.messageID.rawValue) < ($1.timestamp, $1.messageID.rawValue) }
     }
 
     public func sendReply(_ command: SendReplyCommand) async throws -> ChatMessage {
@@ -302,19 +268,10 @@ public actor GraphChatService: ChatService {
                 "This Graph connection is in read-only mode (Chat.Read). Enable ChatMessage.Send only with tenant authorization."
             )
         }
-        try Task.checkCancellation()
-        guard command.destination.accountID == profile.id else {
-            throw ChatServiceError.unavailable("Account mismatch for Graph service.")
-        }
+        try checkAccount(command.destination.accountID)
 
         let token = try await tokenProvider.accessToken(for: profile.id)
-        let url = configuration.baseURL
-            .appendingPathComponent("me")
-            .appendingPathComponent("chats")
-            .appendingPathComponent(command.destination.chatID.rawValue)
-            .appendingPathComponent("messages")
-
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: messagesURL(for: command.destination.chatID))
         request.httpMethod = "POST"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -340,7 +297,7 @@ public actor GraphChatService: ChatService {
             timestamp: parseISO8601(dto.createdDateTime) ?? Date(),
             parentMessageID: command.destination.threadRootMessageID
         )
-        cachedMessagesByChat[command.destination.chatID, default: []].append(message)
+        cachedMessagesByChat[command.destination.chatID, default: [:]][message.messageID] = message
         return message
     }
 
@@ -354,13 +311,23 @@ public actor GraphChatService: ChatService {
         accountID: AccountID,
         sessionGeneration: SessionGeneration
     ) -> AsyncStream<ChatEvent> {
-        // Passive stream: no repeating polling timer (complies with Microsoft Graph Teams polling limits).
-        AsyncStream { continuation in
-            continuation.onTermination = { @Sendable _ in }
+        AsyncStream { $0.finish() }
+    }
+
+    private func checkAccount(_ accountID: AccountID) throws {
+        try Task.checkCancellation()
+        guard accountID == profile.id else {
+            throw ChatServiceError.unavailable("Account mismatch for Graph service.")
         }
     }
 
-    // MARK: - Helpers
+    private var chatsURL: URL {
+        configuration.baseURL.appendingPathComponent("me/chats")
+    }
+
+    private func messagesURL(for chatID: ChatID) -> URL {
+        chatsURL.appendingPathComponent(chatID.rawValue).appendingPathComponent("messages")
+    }
 
     private func performGET(url: URL) async throws -> Data {
         let token = try await tokenProvider.accessToken(for: profile.id)
@@ -399,14 +366,8 @@ public actor GraphChatService: ChatService {
 
     private func parseISO8601(_ value: String?) -> Date? {
         guard let value else { return nil }
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = fractional.date(from: value) {
-            return date
-        }
-        let standard = ISO8601DateFormatter()
-        standard.formatOptions = [.withInternetDateTime]
-        return standard.date(from: value)
+        let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+        return (try? fractional.parse(value)) ?? (try? Date(value, strategy: .iso8601))
     }
 
     private func isTrustedGraphURL(_ url: URL) -> Bool {

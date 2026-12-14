@@ -7,7 +7,7 @@ struct SendLifecycleTests {
     @Test("In-flight send started in Cedar finishes in Cedar after immediate switch to Harbor")
     @MainActor
     func inFlightSendSucceedsInOriginalAccountAfterSwitch() async throws {
-        let (coordinator, services) = AppCoordinator.makeDemoCoordinator(sameTenant: false)
+        let (coordinator, services) = AppCoordinator.makeDemoCoordinator()
         await coordinator.loadAll()
 
         let cedar = try #require(coordinator.orderedWorkspaces.first)
@@ -22,12 +22,10 @@ struct SendLifecycleTests {
         let sendTask = try #require(cedar.sendDraft(for: cedarGeneral))
         await cedarService.waitUntilSendSuspended()
 
-        // Switch immediately to Harbor while Cedar's send is still in flight.
         coordinator.selectAccount(harbor.accountID)
         harbor.selectConversation(ChatID("general"))
         #expect(coordinator.selectedAccountID == harbor.accountID)
 
-        // Release Cedar's send.
         await cedarService.resumeSuspendedSend()
         let succeeded = await sendTask.value
         #expect(succeeded)
@@ -42,10 +40,54 @@ struct SendLifecycleTests {
         #expect(coordinator.selectedAccountID == harbor.accountID)
     }
 
+    @Test("Removing an account cancels its suspended send")
+    @MainActor
+    func removeAccountCancelsSend() async throws {
+        let (coordinator, services) = AppCoordinator.makeDemoCoordinator()
+        await coordinator.loadAll()
+        let cedar = try #require(coordinator.selectedWorkspace)
+        let service = try #require(services[cedar.accountID])
+        let chat = try #require(cedar.selectedChatID)
+        cedar.setDraftText("Cancelled", for: chat)
+        await service.suspendNextSend()
+        let send = try #require(cedar.sendDraft(for: chat))
+        await service.waitUntilSendSuspended()
+
+        coordinator.removeAccount(cedar.accountID)
+        await service.resumeSuspendedSend()
+        #expect(send.isCancelled)
+        #expect(!(await send.value))
+        #expect(cedar.pendingSends.isEmpty)
+        #expect(cedar.messages(for: chat).isEmpty)
+    }
+
+    @Test("Cancelling a send keeps its draft and clears pending state")
+    @MainActor
+    func cancelledSendRestoresThreadDraft() async throws {
+        let (coordinator, services) = AppCoordinator.makeDemoCoordinator()
+        await coordinator.loadAll()
+        let cedar = try #require(coordinator.selectedWorkspace)
+        let service = try #require(services[cedar.accountID])
+        let chat = ChatID("general")
+        cedar.setReplyingTo(MessageID("m1"), for: chat)
+        cedar.setDraftText("Try again", for: chat)
+        let draft = cedar.draft(for: chat)
+        await service.suspendNextSend()
+        let send = try #require(cedar.sendDraft(for: chat))
+        await service.waitUntilSendSuspended()
+
+        send.cancel()
+        await service.resumeSuspendedSend()
+        #expect(!(await send.value))
+        #expect(cedar.pendingSends.isEmpty)
+        #expect(cedar.draft(for: chat) == draft)
+        #expect(cedar.selectedThreadRootIDByChat[chat] == draft.replyingToMessageID)
+    }
+
     @Test("Failed in-flight send restores Cedar draft when no newer edit exists")
     @MainActor
     func failedSendRestoresDraftWithoutAffectingHarbor() async throws {
-        let (coordinator, services) = AppCoordinator.makeDemoCoordinator(sameTenant: false)
+        let (coordinator, services) = AppCoordinator.makeDemoCoordinator()
         await coordinator.loadAll()
 
         let cedar = try #require(coordinator.orderedWorkspaces.first)
@@ -62,7 +104,6 @@ struct SendLifecycleTests {
         await cedarService.waitUntilSendSuspended()
         #expect(cedar.draft(for: chat).isEmpty)
 
-        // Switch immediately to Harbor.
         coordinator.selectAccount(harbor.accountID)
         await cedarService.resumeSuspendedSend()
 
@@ -76,7 +117,7 @@ struct SendLifecycleTests {
     @Test("Failed in-flight send does NOT overwrite newer edits typed in Cedar")
     @MainActor
     func failedSendPreservesNewerEdits() async throws {
-        let (coordinator, services) = AppCoordinator.makeDemoCoordinator(sameTenant: false)
+        let (coordinator, services) = AppCoordinator.makeDemoCoordinator()
         await coordinator.loadAll()
 
         let cedar = try #require(coordinator.orderedWorkspaces.first)
@@ -91,7 +132,6 @@ struct SendLifecycleTests {
         let sendTask = try #require(cedar.sendDraft(for: chat))
         await cedarService.waitUntilSendSuspended()
 
-        // User starts typing a newer edit in the same chat before the earlier send fails.
         cedar.setDraftText("Newer edit in progress", for: chat)
 
         await cedarService.resumeSuspendedSend()

@@ -144,6 +144,29 @@ public struct ChatMessage: Equatable, Sendable, Identifiable, Codable {
         self.parentMessageID = parentMessageID
         self.reactions = reactions
     }
+
+    func hasReaction(_ emoji: String, from userID: UserID) -> Bool {
+        reactions.contains { $0.emoji == emoji && $0.contains(userID: userID) }
+    }
+
+    mutating func setReaction(_ emoji: String, from reactor: ReactionReactor, isAdded: Bool) {
+        guard let index = reactions.firstIndex(where: { $0.emoji == emoji }) else {
+            if isAdded {
+                reactions.append(MessageReaction(emoji: emoji, reactors: [reactor]))
+            }
+            return
+        }
+
+        if isAdded {
+            guard !reactions[index].contains(userID: reactor.userID) else { return }
+            reactions[index].reactors.append(reactor)
+        } else {
+            reactions[index].reactors.removeAll { $0.userID == reactor.userID }
+            if reactions[index].reactors.isEmpty {
+                reactions.remove(at: index)
+            }
+        }
+    }
 }
 
 public struct MessagePage: Equatable, Sendable {
@@ -191,10 +214,7 @@ public enum WorkspaceConnectionState: Equatable, Sendable {
     case unavailable(String)
     case signedOut
 
-    public var isConnected: Bool {
-        if case .connected = self { return true }
-        return false
-    }
+    public var isConnected: Bool { self == .connected }
 }
 
 public struct ScrollAnchor: Equatable, Sendable, Codable {
@@ -223,18 +243,14 @@ public enum TimelineRow: Equatable, Sendable, Identifiable {
 
     public var message: ChatMessage {
         switch self {
-        case .rootMessage(let msg, _, _):
-            return msg
-        case .threadReply(let msg, _, _, _):
-            return msg
+        case .rootMessage(let message, _, _), .threadReply(let message, _, _, _):
+            return message
         }
     }
 
     public var meetingURL: URL? {
         switch self {
-        case .rootMessage(_, _, let url):
-            return url
-        case .threadReply(_, _, _, let url):
+        case .rootMessage(_, _, let url), .threadReply(_, _, _, let url):
             return url
         }
     }
@@ -281,6 +297,10 @@ public struct MessageSearchResult: Equatable, Sendable, Identifiable {
     public let body: String
     public let timestamp: Date
     public let isThreadReply: Bool
+
+    static func newestFirst(_ lhs: Self, _ rhs: Self) -> Bool {
+        (lhs.timestamp, lhs.id.messageID.rawValue) > (rhs.timestamp, rhs.id.messageID.rawValue)
+    }
 
     public init(
         id: MessageKey,

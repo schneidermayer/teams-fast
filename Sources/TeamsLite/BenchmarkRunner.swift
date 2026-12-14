@@ -36,35 +36,17 @@ enum BenchmarkRunner {
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
 
-        let conversationsPerAccount = 24
-        let messagesPerConversation = 120
-        let pair = DemoFixtures.makeBenchmarkPair(
-            conversationsPerAccount: conversationsPerAccount,
-            messagesPerConversation: messagesPerConversation
+        let pair = DemoFixtures.makeBenchmarkPair()
+        let single = mode == "single"
+        let metrics = measureSession(
+            label: single ? "1 account (Cedar)" : "2 accounts (Cedar + Harbor)",
+            seeds: single ? [pair.cedar] : [pair.cedar, pair.harbor],
+            warmSwitches: 100,
+            idleSeconds: idleSeconds
         )
 
-        let metrics: SessionMetrics
-        if mode == "single" {
-            metrics = measureSession(
-                label: "1 account (Cedar)",
-                seeds: [pair.cedar],
-                warmSwitches: 100,
-                idleSeconds: idleSeconds
-            )
-        } else {
-            metrics = measureSession(
-                label: "2 accounts (Cedar + Harbor)",
-                seeds: [pair.cedar, pair.harbor],
-                warmSwitches: 100,
-                idleSeconds: idleSeconds
-            )
-        }
-
-        if let data = try? JSONEncoder().encode(metrics),
-           let json = String(data: data, encoding: .utf8)
-        {
-            print(json)
-        }
+        guard let data = try? JSONEncoder().encode(metrics) else { exit(1) }
+        FileHandle.standardOutput.write(data)
     }
 
     private static func runChildSession(
@@ -89,15 +71,7 @@ enum BenchmarkRunner {
 
         guard process.terminationStatus == 0 else { return nil }
         let data = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-        guard let output = String(data: data, encoding: .utf8)?
-            .split(separator: "\n")
-            .last
-            .map(String.init),
-              let jsonData = output.data(using: .utf8)
-        else {
-            return nil
-        }
-        return try? JSONDecoder().decode(SessionMetrics.self, from: jsonData)
+        return try? JSONDecoder().decode(SessionMetrics.self, from: data)
     }
 
     private static func measureSession(
@@ -132,35 +106,28 @@ enum BenchmarkRunner {
 
         let firstRenderMs = durationMs(clock.now - start)
 
-        // Build deterministic switch targets across all accounts and conversations.
-        var targets: [(AccountID, ChatID)] = []
-        for workspace in coordinator.orderedWorkspaces {
-            for conversation in workspace.conversations {
-                targets.append((workspace.accountID, conversation.chatID))
-            }
+        let targets = coordinator.orderedWorkspaces.flatMap { workspace in
+            workspace.conversations.map { (workspace, $0.chatID) }
         }
 
-        // Warm-up 5 switches before timing.
-        for idx in 0..<min(5, targets.count) {
-            autoreleasepool {
-                let (accountID, chatID) = targets[idx]
-                coordinator.selectAccount(accountID)
-                coordinator.workspaces[accountID]?.selectConversation(chatID)
-                hostingView.layoutSubtreeIfNeeded()
-            }
+        func show(_ target: (AccountWorkspace, ChatID)) {
+            coordinator.selectAccount(target.0.accountID)
+            target.0.selectConversation(target.1)
+            hostingView.layoutSubtreeIfNeeded()
+        }
+
+        for target in targets.prefix(5) {
+            autoreleasepool { show(target) }
         }
 
         var switchSamplesMs: [Double] = []
         switchSamplesMs.reserveCapacity(warmSwitches)
         for step in 0..<warmSwitches {
             autoreleasepool {
-                let (accountID, chatID) = targets[(step * 7 + 3) % targets.count]
-                let t0 = clock.now
-                coordinator.selectAccount(accountID)
-                coordinator.workspaces[accountID]?.selectConversation(chatID)
-                hostingView.layoutSubtreeIfNeeded()
-                let t1 = clock.now
-                switchSamplesMs.append(durationMs(t1 - t0))
+                let target = targets[(step * 7 + 3) % targets.count]
+                let start = clock.now
+                show(target)
+                switchSamplesMs.append(durationMs(clock.now - start))
             }
         }
 
@@ -168,7 +135,6 @@ enum BenchmarkRunner {
         let medianMs = percentile(switchSamplesMs, p: 0.50)
         let p95Ms = percentile(switchSamplesMs, p: 0.95)
 
-        // Measure local message search across all loaded messages.
         let searchStart = clock.now
         _ = coordinator.searchMessages(matching: "isolated workspace", scope: .allWorkspaces, limit: 60)
         let searchMs = durationMs(clock.now - searchStart)
@@ -177,16 +143,12 @@ enum BenchmarkRunner {
         RunLoop.main.run(until: Date())
         let footprintMB = currentPhysicalFootprintMB()
 
-        // Measure idle CPU over idleSeconds while keeping window & workspaces alive in the run loop.
         let idleCPUPercent: Double
         if idleSeconds > 0 {
             let cpuStart = processCPUTimeSeconds()
             let wallStart = clock.now
-            let deadline = Date().addingTimeInterval(Double(idleSeconds))
-            while Date() < deadline {
-                RunLoop.main.run(mode: .default, before: min(deadline, Date().addingTimeInterval(0.25)))
-            }
-            let wallElapsed = durationSeconds(clock.now - wallStart)
+            RunLoop.main.run(until: Date().addingTimeInterval(Double(idleSeconds)))
+            let wallElapsed = durationMs(clock.now - wallStart) / 1000
             let cpuElapsed = max(0, processCPUTimeSeconds() - cpuStart)
             idleCPUPercent = wallElapsed > 0 ? (cpuElapsed / wallElapsed) * 100.0 : 0
         } else {
@@ -217,25 +179,9 @@ enum BenchmarkRunner {
         )
     }
 
-    private static func runAsyncSynchronously(_ operation: @escaping @MainActor () async -> Void) {
-        var finished = false
-        Task { @MainActor in
-            await operation()
-            finished = true
-        }
-        while !finished {
-            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005))
-        }
-    }
-
     private static func durationMs(_ duration: Duration) -> Double {
         let components = duration.components
         return Double(components.seconds) * 1000.0 + Double(components.attoseconds) / 1e15
-    }
-
-    private static func durationSeconds(_ duration: Duration) -> Double {
-        let components = duration.components
-        return Double(components.seconds) + Double(components.attoseconds) / 1e18
     }
 
     private static func percentile(_ sorted: [Double], p: Double) -> Double {
@@ -285,9 +231,9 @@ enum BenchmarkRunner {
             try process.run()
             process.waitUntilExit()
             guard process.terminationStatus == 0 else { return "working-tree" }
-            let raw = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            return (raw?.isEmpty == false) ? raw! : "working-tree"
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            let commit = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            return commit.isEmpty ? "working-tree" : commit
         } catch {
             return "working-tree"
         }

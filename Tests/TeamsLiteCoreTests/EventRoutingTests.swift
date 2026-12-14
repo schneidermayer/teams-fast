@@ -7,14 +7,13 @@ struct EventRoutingTests {
     @Test("Duplicate event delivery while other account has focus produces one unread item and one alert")
     @MainActor
     func duplicateEventProducesSingleUnreadAndSingleAlert() async throws {
-        let (coordinator, services) = AppCoordinator.makeDemoCoordinator(sameTenant: false)
+        let (coordinator, services) = AppCoordinator.makeDemoCoordinator()
         await coordinator.loadAll()
 
         let cedar = try #require(coordinator.orderedWorkspaces.first)
         let harbor = try #require(coordinator.orderedWorkspaces.last)
         let cedarService = try #require(services[cedar.accountID])
 
-        // Focus Harbor.
         coordinator.selectAccount(harbor.accountID)
         #expect(coordinator.selectedAccountID == harbor.accountID)
 
@@ -37,7 +36,6 @@ struct EventRoutingTests {
             payload: .messageReceived(message)
         )
 
-        // Emit two identical copies of the same event.
         await cedarService.emitRawEvent(duplicateEvent)
         await cedarService.emitRawEvent(duplicateEvent)
 
@@ -57,19 +55,18 @@ struct EventRoutingTests {
     @Test("Clicking an alert with a colliding chat ID opens the exact named account and conversation")
     @MainActor
     func alertClickRoutesCollidingChatIDToExactAccount() async throws {
-        let (coordinator, services) = AppCoordinator.makeDemoCoordinator(sameTenant: false)
+        let (coordinator, services) = AppCoordinator.makeDemoCoordinator()
         await coordinator.loadAll()
 
         let cedar = try #require(coordinator.orderedWorkspaces.first)
         let harbor = try #require(coordinator.orderedWorkspaces.last)
         let cedarService = try #require(services[cedar.accountID])
 
-        // Focus Harbor's #general while Cedar is on dm-elena.
         coordinator.selectAccount(harbor.accountID)
         harbor.selectConversation(ChatID("general"))
         #expect(cedar.selectedChatID == ChatID("dm-elena"))
 
-        _ = await cedarService.injectIncomingMessage(
+        await cedarService.injectIncomingMessage(
             chatID: ChatID("general"),
             messageID: MessageID("route-1"),
             senderName: "Mei Chen",
@@ -99,18 +96,17 @@ struct EventRoutingTests {
     @Test("Only a visible, focused conversation advances read position")
     @MainActor
     func readPositionOnlyAdvancesWhenWindowIsActiveAndConversationFocused() async throws {
-        let (coordinator, services) = AppCoordinator.makeDemoCoordinator(sameTenant: false)
+        let (coordinator, services) = AppCoordinator.makeDemoCoordinator()
         await coordinator.loadAll()
 
         let cedar = try #require(coordinator.selectedWorkspace)
         let cedarService = try #require(services[cedar.accountID])
         let dmElena = ChatID("dm-elena")
 
-        // Deactivate window while dm-elena is selected.
         coordinator.setWindowActive(false)
         let lastReadBefore = cedar.conversation(for: dmElena)?.lastReadMessageID
 
-        _ = await cedarService.injectIncomingMessage(
+        await cedarService.injectIncomingMessage(
             chatID: dmElena,
             messageID: MessageID("bg-1"),
             senderName: "Elena Novak",
@@ -126,7 +122,6 @@ struct EventRoutingTests {
         #expect(cedar.conversation(for: dmElena)?.unreadCount == 1)
         #expect(cedar.conversation(for: dmElena)?.lastReadMessageID == lastReadBefore)
 
-        // Focusing the window advances read position and clears unread.
         coordinator.setWindowActive(true)
         #expect(cedar.conversation(for: dmElena)?.unreadCount == 0)
         #expect(cedar.conversation(for: dmElena)?.lastReadMessageID == MessageID("bg-1"))

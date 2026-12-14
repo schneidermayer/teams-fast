@@ -1,48 +1,38 @@
 import Foundation
-import TeamsLiteCore
 
-let arguments = Array(CommandLine.arguments.dropFirst())
+private let arguments = CommandLine.arguments.dropFirst()
 
-if let sessionFlagIndex = arguments.firstIndex(of: "--benchmark-session"),
-   sessionFlagIndex + 1 < arguments.count
-{
-    let mode = arguments[sessionFlagIndex + 1]
-    var idleSeconds = 10
-    if let flagIndex = arguments.firstIndex(of: "--idle-seconds"),
-       flagIndex + 1 < arguments.count,
-       let parsed = Int(arguments[flagIndex + 1]),
-       parsed >= 0
-    {
-        idleSeconds = parsed
+@MainActor
+private func value(after option: String) -> String? {
+    guard let index = arguments.firstIndex(of: option) else { return nil }
+    return arguments.suffix(from: index + 1).first
+}
+
+// Snapshot and benchmark windows need the main run loop during setup.
+@MainActor
+func runAsyncSynchronously(_ operation: @escaping @MainActor () async -> Void) {
+    var finished = false
+    Task {
+        await operation()
+        finished = true
     }
-    MainActor.assumeIsolated {
-        BenchmarkRunner.runSingleProcessSession(mode: mode, idleSeconds: idleSeconds)
+    while !finished {
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005))
     }
-    exit(0)
-} else if arguments.contains("--benchmark") {
-    var idleSeconds = 10
-    if let flagIndex = arguments.firstIndex(of: "--idle-seconds"),
-       flagIndex + 1 < arguments.count,
-       let parsed = Int(arguments[flagIndex + 1]),
-       parsed >= 0
-    {
-        idleSeconds = parsed
-    }
-    MainActor.assumeIsolated {
-        BenchmarkRunner.run(idleSeconds: idleSeconds)
-    }
-    exit(0)
-} else if let snapIndex = arguments.firstIndex(of: "--snapshot") {
-    let outputPath: String
-    if snapIndex + 1 < arguments.count {
-        outputPath = arguments[snapIndex + 1]
+}
+
+let session = value(after: "--benchmark-session")
+if session != nil || arguments.contains("--benchmark") {
+    let seconds = value(after: "--idle-seconds").flatMap(Int.init) ?? 10
+    let idle = seconds >= 0 ? seconds : 10
+    if let session {
+        BenchmarkRunner.runSingleProcessSession(mode: session, idleSeconds: idle)
     } else {
-        outputPath = "docs/assets/demo-window.png"
+        BenchmarkRunner.run(idleSeconds: idle)
     }
-    MainActor.assumeIsolated {
-        let ok = SnapshotRenderer.render(to: outputPath)
-        exit(ok ? 0 : 1)
-    }
+} else if arguments.contains("--snapshot") {
+    let outputPath = value(after: "--snapshot") ?? "docs/assets/demo-window.png"
+    exit(SnapshotRenderer.render(to: outputPath) ? 0 : 1)
 } else {
     TeamsLiteApp.main()
 }

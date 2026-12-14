@@ -43,16 +43,8 @@ final class NativeNotificationBridge: NSObject, NotificationDelivering, UNUserNo
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
-        let rawInfo = response.notification.request.content.userInfo
-        var stringInfo: [String: String] = [:]
-        for (key, value) in rawInfo {
-            if let k = key as? String, let v = value as? String {
-                stringInfo[k] = v
-            }
-        }
-        let payload = stringInfo
-        await MainActor.run {
-            _ = self.coordinator?.handleNotificationPayload(payload)
-        }
+        let userInfo = response.notification.request.content.userInfo
+        guard let destination = DestinationNotificationCodec.decode(from: userInfo) else { return }
+        await coordinator?.openDestination(destination)
     }
 }

@@ -17,7 +17,6 @@ struct NotificationAndHandoffTests {
         let decoded = DestinationNotificationCodec.decode(from: encoded)
         #expect(decoded == dest)
 
-        // Malformed payloads are rejected cleanly.
         #expect(DestinationNotificationCodec.decode(from: [:]) == nil)
         #expect(DestinationNotificationCodec.decode(from: [
             DestinationNotificationCodec.accountIDKey: "acct-1",
@@ -34,7 +33,7 @@ struct NotificationAndHandoffTests {
     @Test("Notification click routes colliding chat ID to exact account and rejects stale/removed accounts")
     @MainActor
     func notificationPayloadRoutingAndStaleRejection() async throws {
-        let (coordinator, _) = AppCoordinator.makeDemoCoordinator(sameTenant: false)
+        let (coordinator, _) = AppCoordinator.makeDemoCoordinator()
         await coordinator.loadAll()
 
         let cedar = try #require(coordinator.orderedWorkspaces.first)
@@ -58,7 +57,6 @@ struct NotificationAndHandoffTests {
         #expect(cedar.selectedChatID == ChatID("general"))
         #expect(coordinator.highlightedMessageKey?.messageID == MessageID("m1-r1"))
 
-        // Remove Cedar -> clicking the same notification payload must be ignored without touching Harbor.
         coordinator.removeAccount(cedar.accountID)
         let harborChatBefore = harbor.selectedChatID
         #expect(!coordinator.handleNotificationPayload(cedarPayload))
@@ -74,13 +72,12 @@ struct NotificationAndHandoffTests {
         ))
         #expect(validURL.absoluteString == "https://teams.microsoft.com/l/meetup-join/demo-q4-launch-sync")
 
-        // Reject unsafe schemes and non-Teams hosts.
         #expect(MeetingHandoff.extractMeetingURL(from: "http://teams.microsoft.com/l/meetup-join/insecure") == nil)
         #expect(MeetingHandoff.extractMeetingURL(from: "javascript:alert(1)") == nil)
         #expect(MeetingHandoff.extractMeetingURL(from: "file:///etc/passwd") == nil)
         #expect(MeetingHandoff.extractMeetingURL(from: "https://example.com/l/meetup-join/fake") == nil)
 
-        let (coordinator, _) = AppCoordinator.makeDemoCoordinator(sameTenant: false)
+        let (coordinator, _) = AppCoordinator.makeDemoCoordinator()
         await coordinator.loadAll()
         let cedar = try #require(coordinator.orderedWorkspaces.first)
         let general = try #require(cedar.conversation(for: ChatID("general")))
@@ -95,7 +92,7 @@ struct NotificationAndHandoffTests {
     @MainActor
     func credentialStoreCleanupOnAccountRemoval() throws {
         let store = InMemoryCredentialStore()
-        let pair = DemoFixtures.makeDemoPair(sameTenant: false)
+        let pair = DemoFixtures.makeDemoPair()
 
         try store.save(StoredAccountCredentials(
             accountID: pair.cedar.profile.id,

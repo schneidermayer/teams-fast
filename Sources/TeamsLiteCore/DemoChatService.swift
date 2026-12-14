@@ -4,7 +4,7 @@ public actor DemoChatService: ChatService {
     public let profile: AccountProfile
 
     private var conversations: [ChatID: Conversation]
-    private var conversationOrder: [ChatID]
+    private let conversationOrder: [ChatID]
     private var messagesByChat: [ChatID: [ChatMessage]]
     private var isUnavailable: Bool = false
     private var unavailableReason: String = "Workspace temporarily unavailable"
@@ -17,25 +17,17 @@ public actor DemoChatService: ChatService {
     private var shouldSuspendNextSend: Bool = false
     private var sendResumeContinuation: CheckedContinuation<Void, Never>?
     private var sendSuspendedWaiters: [CheckedContinuation<Void, Never>] = []
-    private var isSendCurrentlySuspended: Bool = false
 
     private var shouldSuspendNextLoad: Bool = false
     private var loadResumeContinuation: CheckedContinuation<Void, Never>?
     private var loadSuspendedWaiters: [CheckedContinuation<Void, Never>] = []
-    private var isLoadCurrentlySuspended: Bool = false
 
     public private(set) var listConversationsCallCount: Int = 0
 
     public init(seed: AccountSeed) {
         self.profile = seed.profile
-        var map: [ChatID: Conversation] = [:]
-        var order: [ChatID] = []
-        for conversation in seed.conversations {
-            map[conversation.chatID] = conversation
-            order.append(conversation.chatID)
-        }
-        self.conversations = map
-        self.conversationOrder = order
+        self.conversations = Dictionary(seed.conversations.map { ($0.chatID, $0) }, uniquingKeysWith: { _, last in last })
+        self.conversationOrder = seed.conversations.map(\.chatID)
         self.messagesByChat = seed.messagesByChat
     }
 
@@ -48,19 +40,13 @@ public actor DemoChatService: ChatService {
         listConversationsCallCount += 1
         if shouldSuspendNextLoad {
             shouldSuspendNextLoad = false
-            isLoadCurrentlySuspended = true
-            let waiters = loadSuspendedWaiters
+            loadSuspendedWaiters.forEach { $0.resume() }
             loadSuspendedWaiters.removeAll()
-            waiters.forEach { $0.resume() }
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 loadResumeContinuation = continuation
             }
-            isLoadCurrentlySuspended = false
         }
-        try Task.checkCancellation()
-        if isUnavailable {
-            throw ChatServiceError.unavailable(unavailableReason)
-        }
+        try checkAvailability(for: accountID)
         return conversationOrder.compactMap { conversations[$0] }
     }
 
@@ -73,33 +59,22 @@ public actor DemoChatService: ChatService {
         limit: Int,
         before messageID: MessageID?
     ) async throws -> MessagePage {
-        try Task.checkCancellation()
-        if isUnavailable {
-            throw ChatServiceError.unavailable(unavailableReason)
-        }
+        try checkAvailability(for: destination.accountID)
         guard conversations[destination.chatID] != nil else {
             throw ChatServiceError.conversationNotFound(destination.chatID)
         }
         let all = messagesByChat[destination.chatID] ?? []
-        let candidateSlice: ArraySlice<ChatMessage>
-        if let messageID, let cutoffIndex = all.firstIndex(where: { $0.messageID == messageID }) {
-            candidateSlice = all[..<cutoffIndex]
-        } else {
-            candidateSlice = all[...]
-        }
-        let slice = candidateSlice.count > limit ? Array(candidateSlice.suffix(limit)) : Array(candidateSlice)
+        let end = messageID.flatMap { id in all.firstIndex { $0.messageID == id } } ?? all.endIndex
+        let candidates = all[..<end]
         return MessagePage(
             conversationKey: destination.conversationKey,
-            messages: slice,
-            hasMore: candidateSlice.count > limit
+            messages: Array(candidates.suffix(limit)),
+            hasMore: candidates.count > limit
         )
     }
 
     public func fetchThread(for destination: Destination, rootMessageID: MessageID) async throws -> [ChatMessage] {
-        try Task.checkCancellation()
-        if isUnavailable {
-            throw ChatServiceError.unavailable(unavailableReason)
-        }
+        try checkAvailability(for: destination.accountID)
         guard conversations[destination.chatID] != nil else {
             throw ChatServiceError.conversationNotFound(destination.chatID)
         }
@@ -110,19 +85,13 @@ public actor DemoChatService: ChatService {
     public func sendReply(_ command: SendReplyCommand) async throws -> ChatMessage {
         if shouldSuspendNextSend {
             shouldSuspendNextSend = false
-            isSendCurrentlySuspended = true
-            let waiters = sendSuspendedWaiters
+            sendSuspendedWaiters.forEach { $0.resume() }
             sendSuspendedWaiters.removeAll()
-            waiters.forEach { $0.resume() }
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 sendResumeContinuation = continuation
             }
-            isSendCurrentlySuspended = false
         }
-        try Task.checkCancellation()
-        if isUnavailable {
-            throw ChatServiceError.unavailable(unavailableReason)
-        }
+        try checkAvailability(for: command.destination.accountID)
         if let reason = failNextSendReason {
             failNextSendReason = nil
             throw ChatServiceError.sendFailed(reason)
@@ -153,35 +122,21 @@ public actor DemoChatService: ChatService {
     }
 
     public func toggleReaction(_ command: ToggleReactionCommand) async throws -> ChatMessage {
-        try Task.checkCancellation()
-        if isUnavailable {
-            throw ChatServiceError.unavailable(unavailableReason)
-        }
+        try checkAvailability(for: command.destination.accountID)
         if let reason = failNextReactionReason {
             failNextReactionReason = nil
             throw ChatServiceError.sendFailed(reason)
         }
-        guard var list = messagesByChat[command.destination.chatID],
-              let index = list.firstIndex(where: { $0.messageID == command.messageID })
+        let chatID = command.destination.chatID
+        guard let index = messagesByChat[chatID]?.firstIndex(where: { $0.messageID == command.messageID }),
+              var message = messagesByChat[chatID]?[index]
         else {
             throw ChatServiceError.messageNotFound(command.messageID)
         }
 
-        var message = list[index]
-        if let reactionIndex = message.reactions.firstIndex(where: { $0.emoji == command.emoji }) {
-            if message.reactions[reactionIndex].contains(userID: command.reactor.userID) {
-                message.reactions[reactionIndex].reactors.removeAll { $0.userID == command.reactor.userID }
-                if message.reactions[reactionIndex].reactors.isEmpty {
-                    message.reactions.remove(at: reactionIndex)
-                }
-            } else {
-                message.reactions[reactionIndex].reactors.append(command.reactor)
-            }
-        } else {
-            message.reactions.append(MessageReaction(emoji: command.emoji, reactors: [command.reactor]))
-        }
-        list[index] = message
-        messagesByChat[command.destination.chatID] = list
+        let isAdded = !message.hasReaction(command.emoji, from: command.reactor.userID)
+        message.setReaction(command.emoji, from: command.reactor, isAdded: isAdded)
+        messagesByChat[chatID]?[index] = message
         return message
     }
 
@@ -239,17 +194,15 @@ public actor DemoChatService: ChatService {
     }
 
     public func waitUntilSendSuspended() async {
-        if isSendCurrentlySuspended { return }
+        if sendResumeContinuation != nil { return }
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             sendSuspendedWaiters.append(continuation)
         }
     }
 
     public func resumeSuspendedSend() {
-        if let continuation = sendResumeContinuation {
-            sendResumeContinuation = nil
-            continuation.resume()
-        }
+        sendResumeContinuation?.resume()
+        sendResumeContinuation = nil
     }
 
     public func suspendNextLoad() {
@@ -257,17 +210,15 @@ public actor DemoChatService: ChatService {
     }
 
     public func waitUntilLoadSuspended() async {
-        if isLoadCurrentlySuspended { return }
+        if loadResumeContinuation != nil { return }
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             loadSuspendedWaiters.append(continuation)
         }
     }
 
     public func resumeSuspendedLoad() {
-        if let continuation = loadResumeContinuation {
-            loadResumeContinuation = nil
-            continuation.resume()
-        }
+        loadResumeContinuation?.resume()
+        loadResumeContinuation = nil
     }
 
     @discardableResult
@@ -292,10 +243,7 @@ public actor DemoChatService: ChatService {
         if !(messagesByChat[chatID]?.contains(where: { $0.messageID == messageID }) ?? false) {
             messagesByChat[chatID, default: []].append(message)
         }
-        if var conversation = conversations[chatID] {
-            conversation.lastActivityAt = timestamp
-            conversations[chatID] = conversation
-        }
+        conversations[chatID]?.lastActivityAt = timestamp
         let event = ChatEvent(
             eventID: eventID,
             accountID: profile.id,
@@ -321,26 +269,8 @@ public actor DemoChatService: ChatService {
         eventID: EventID,
         sessionGeneration: SessionGeneration
     ) -> ChatEvent {
-        if var list = messagesByChat[chatID],
-           let index = list.firstIndex(where: { $0.messageID == messageID })
-        {
-            var message = list[index]
-            if isAdded {
-                if let rIdx = message.reactions.firstIndex(where: { $0.emoji == emoji }) {
-                    if !message.reactions[rIdx].contains(userID: reactor.userID) {
-                        message.reactions[rIdx].reactors.append(reactor)
-                    }
-                } else {
-                    message.reactions.append(MessageReaction(emoji: emoji, reactors: [reactor]))
-                }
-            } else if let rIdx = message.reactions.firstIndex(where: { $0.emoji == emoji }) {
-                message.reactions[rIdx].reactors.removeAll { $0.userID == reactor.userID }
-                if message.reactions[rIdx].reactors.isEmpty {
-                    message.reactions.remove(at: rIdx)
-                }
-            }
-            list[index] = message
-            messagesByChat[chatID] = list
+        if let index = messagesByChat[chatID]?.firstIndex(where: { $0.messageID == messageID }) {
+            messagesByChat[chatID]?[index].setReaction(emoji, from: reactor, isAdded: isAdded)
         }
         let messageKey = MessageKey(accountID: profile.id, chatID: chatID, messageID: messageID)
         let event = ChatEvent(
@@ -375,14 +305,20 @@ public actor DemoChatService: ChatService {
             messageID: messageID,
             senderName: sample.sender,
             body: body,
-            parentMessageID: nil,
-            timestamp: Date(),
             eventID: eventID,
             sessionGeneration: sessionGeneration
         )
     }
 
     // MARK: - Private
+
+    private func checkAvailability(for accountID: AccountID) throws {
+        try Task.checkCancellation()
+        guard accountID == profile.id else {
+            throw ChatServiceError.unavailable("Account mismatch for demo service.")
+        }
+        if isUnavailable { throw ChatServiceError.unavailable(unavailableReason) }
+    }
 
     private func registerStream(id: UUID, continuation: AsyncStream<ChatEvent>.Continuation) {
         streamContinuations[id] = continuation

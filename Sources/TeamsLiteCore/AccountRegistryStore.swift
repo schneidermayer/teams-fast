@@ -44,66 +44,29 @@ public final class FileAccountRegistryStore: AccountRegistryStore, Sendable {
 
     public func upsert(_ record: PersistedAccountRecord) throws {
         try lock.withLock {
-            var records = (try? loadUnlocked()) ?? []
+            var records = try loadUnlocked()
             if let index = records.firstIndex(where: { $0.id == record.id }) {
                 records[index] = record
             } else {
                 records.append(record)
             }
-            try saveUnlocked(records)
+            try AccountFile.save(records, to: registryFileURL)
         }
     }
 
     public func delete(accountID: AccountID) throws {
         try lock.withLock {
-            let fm = FileManager.default
-            guard fm.fileExists(atPath: registryFileURL.path) else { return }
             var records = try loadUnlocked()
             let originalCount = records.count
             records.removeAll { $0.id == accountID }
             if records.count != originalCount {
-                try saveUnlocked(records)
+                try AccountFile.save(records, to: registryFileURL)
             }
         }
     }
 
-    // MARK: - Private
-
     private func loadUnlocked() throws -> [PersistedAccountRecord] {
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: registryFileURL.path) else {
-            return []
-        }
-        let data = try Data(contentsOf: registryFileURL)
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return try decoder.decode([PersistedAccountRecord].self, from: data)
-    }
-
-    private func saveUnlocked(_ records: [PersistedAccountRecord]) throws {
-        let fm = FileManager.default
-        try fm.createDirectory(
-            at: baseDirectory,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
-        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: baseDirectory.path)
-
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.sortedKeys]
-        let data = try encoder.encode(records)
-
-        let tempURL = baseDirectory.appendingPathComponent("accounts-registry-\(UUID().uuidString).tmp", isDirectory: false)
-        try data.write(to: tempURL, options: .atomic)
-        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tempURL.path)
-
-        if fm.fileExists(atPath: registryFileURL.path) {
-            _ = try fm.replaceItemAt(registryFileURL, withItemAt: tempURL)
-        } else {
-            try fm.moveItem(at: tempURL, to: registryFileURL)
-        }
-        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: registryFileURL.path)
+        try AccountFile.load([PersistedAccountRecord].self, from: registryFileURL) ?? []
     }
 }
 

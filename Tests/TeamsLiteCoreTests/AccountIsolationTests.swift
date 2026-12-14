@@ -4,20 +4,9 @@ import Testing
 
 @Suite("Account Isolation")
 struct AccountIsolationTests {
-    @Test("Same-tenant accounts with colliding general/m1 keep histories and sends isolated")
+    @Test("Colliding general/m1 histories stay isolated across accounts", arguments: [true, false])
     @MainActor
-    func sameTenantIsolation() async throws {
-        try await assertIsolation(sameTenant: true)
-    }
-
-    @Test("Different-tenant accounts with colliding general/m1 keep histories and sends isolated")
-    @MainActor
-    func differentTenantIsolation() async throws {
-        try await assertIsolation(sameTenant: false)
-    }
-
-    @MainActor
-    private func assertIsolation(sameTenant: Bool) async throws {
+    func assertIsolation(sameTenant: Bool) async throws {
         let (coordinator, _) = AppCoordinator.makeDemoCoordinator(sameTenant: sameTenant)
         await coordinator.loadAll()
 
@@ -25,11 +14,7 @@ struct AccountIsolationTests {
         let harbor = try #require(coordinator.orderedWorkspaces.last)
 
         #expect(cedar.accountID != harbor.accountID)
-        if sameTenant {
-            #expect(cedar.profile.tenantID == harbor.profile.tenantID)
-        } else {
-            #expect(cedar.profile.tenantID != harbor.profile.tenantID)
-        }
+        #expect((cedar.profile.tenantID == harbor.profile.tenantID) == sameTenant)
 
         let general = ChatID("general")
         let m1 = MessageID("m1")
@@ -43,7 +28,6 @@ struct AccountIsolationTests {
         #expect(cedarM1.body.contains("[Cedar]"))
         #expect(harborM1.body.contains("[Harbor]"))
 
-        // Sending in Cedar's #general must never mutate Harbor's #general.
         let harborCountBefore = harbor.messages(for: general).count
         cedar.setDraftText("Cedar-only note in #general", for: general)
         let sendTask = try #require(cedar.sendDraft(for: general))

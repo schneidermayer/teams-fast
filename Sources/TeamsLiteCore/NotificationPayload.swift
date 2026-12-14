@@ -16,12 +16,8 @@ public enum DestinationNotificationCodec {
             sessionGenerationKey: String(destination.sessionGeneration.rawValue),
             chatIDKey: destination.chatID.rawValue,
         ]
-        if let rootID = destination.threadRootMessageID {
-            dict[threadRootMessageIDKey] = rootID.rawValue
-        }
-        if let targetID = destination.targetMessageID ?? messageKey?.messageID {
-            dict[targetMessageIDKey] = targetID.rawValue
-        }
+        dict[threadRootMessageIDKey] = destination.threadRootMessageID?.rawValue
+        dict[targetMessageIDKey] = (destination.targetMessageID ?? messageKey?.messageID)?.rawValue
         return dict
     }
 
@@ -45,26 +41,17 @@ public enum DestinationNotificationCodec {
             return nil
         }
 
-        let threadRoot: MessageID?
-        if let rawRoot = userInfo[threadRootMessageIDKey] as? String, !rawRoot.isEmpty {
-            threadRoot = MessageID(rawRoot)
-        } else {
-            threadRoot = nil
-        }
-
-        let targetMessage: MessageID?
-        if let rawTarget = userInfo[targetMessageIDKey] as? String, !rawTarget.isEmpty {
-            targetMessage = MessageID(rawTarget)
-        } else {
-            targetMessage = nil
+        func messageID(for key: String) -> MessageID? {
+            guard let raw = userInfo[key] as? String, !raw.isEmpty else { return nil }
+            return MessageID(raw)
         }
 
         return Destination(
             accountID: AccountID(rawAccount),
             sessionGeneration: SessionGeneration(validGeneration),
             chatID: ChatID(rawChat),
-            threadRootMessageID: threadRoot,
-            targetMessageID: targetMessage
+            threadRootMessageID: messageID(for: threadRootMessageIDKey),
+            targetMessageID: messageID(for: targetMessageIDKey)
         )
     }
 }

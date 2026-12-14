@@ -7,7 +7,7 @@ struct LifecycleTests {
     @Test("Removing Cedar during pending load ignores late load result and stale alert without affecting Harbor")
     @MainActor
     func removeAccountDuringPendingLoadAndStaleAlert() async throws {
-        let pair = DemoFixtures.makeDemoPair(sameTenant: false)
+        let pair = DemoFixtures.makeDemoPair()
         let cedarService = DemoChatService(seed: pair.cedar)
         let harborService = DemoChatService(seed: pair.harbor)
 
@@ -17,7 +17,6 @@ struct LifecycleTests {
 
         await harbor.loadInitial()
 
-        // Capture a valid-looking Cedar alert referencing generation 1 before removal.
         let staleAlert = InAppAlert(
             accountName: cedar.profile.displayName,
             conversationTitle: "#general",
@@ -31,28 +30,23 @@ struct LifecycleTests {
             messageKey: MessageKey(accountID: cedar.accountID, chatID: ChatID("general"), messageID: MessageID("stale-1"))
         )
 
-        // Start a suspended load on Cedar.
         await cedarService.suspendNextLoad()
         let loadTask = Task { @MainActor in
             await cedar.loadInitial()
         }
         await cedarService.waitUntilLoadSuspended()
 
-        // Remove Cedar while load is pending.
         coordinator.removeAccount(cedar.accountID)
         #expect(coordinator.workspaces[cedar.accountID] == nil)
         #expect(coordinator.selectedAccountID == harbor.accountID)
 
-        // Release the suspended load result and wait for it to settle.
         await cedarService.resumeSuspendedLoad()
         await loadTask.value
 
-        // Cedar must stay removed and cleared.
         #expect(coordinator.workspaces[cedar.accountID] == nil)
         #expect(cedar.isSignedOut)
         #expect(cedar.conversations.isEmpty)
 
-        // Clicking the old Cedar alert must not fall through to Harbor.
         let harborChatBefore = harbor.selectedChatID
         let opened = coordinator.openAlert(staleAlert)
         #expect(!opened)
@@ -63,7 +57,7 @@ struct LifecycleTests {
     @Test("Re-signing in the same AccountID rejects events from the previous session generation")
     @MainActor
     func resignInRejectsPreviousGenerationEvents() async throws {
-        let pair = DemoFixtures.makeDemoPair(sameTenant: false)
+        let pair = DemoFixtures.makeDemoPair()
         let service1 = DemoChatService(seed: pair.cedar)
         let coordinator = AppCoordinator()
         let cedar1 = coordinator.addAccount(profile: pair.cedar.profile, service: service1)
@@ -72,7 +66,6 @@ struct LifecycleTests {
         let oldGeneration = cedar1.sessionGeneration
         coordinator.removeAccount(pair.cedar.profile.id)
 
-        // Sign the exact same AccountID back in.
         let service2 = DemoChatService(seed: pair.cedar)
         let cedar2 = coordinator.addAccount(profile: pair.cedar.profile, service: service2)
         await cedar2.loadInitial()
@@ -82,7 +75,6 @@ struct LifecycleTests {
         let general = ChatID("general")
         let countBefore = cedar2.messages(for: general).count
 
-        // Deliver an event carrying the previous generation.
         let staleEvent = ChatEvent(
             eventID: EventID("evt-old-gen"),
             accountID: cedar2.accountID,
@@ -103,7 +95,6 @@ struct LifecycleTests {
 
         #expect(cedar2.messages(for: general).count == countBefore)
 
-        // Deliver an event carrying the new generation — must be accepted.
         _ = await service2.injectIncomingMessage(
             chatID: general,
             messageID: MessageID("new-gen-msg"),
@@ -122,14 +113,13 @@ struct LifecycleTests {
     @Test("Making Cedar unavailable keeps Harbor working; reconnecting Cedar preserves Harbor state")
     @MainActor
     func unavailableAccountDoesNotAffectOtherAccountAndReconnectPreservesState() async throws {
-        let (coordinator, services) = AppCoordinator.makeDemoCoordinator(sameTenant: false)
+        let (coordinator, services) = AppCoordinator.makeDemoCoordinator()
         await coordinator.loadAll()
 
         let cedar = try #require(coordinator.orderedWorkspaces.first)
         let harbor = try #require(coordinator.orderedWorkspaces.last)
         let cedarService = try #require(services[cedar.accountID])
 
-        // Make Cedar unavailable.
         await cedarService.setUnavailable(
             true,
             reason: "Cedar offline",
@@ -140,7 +130,6 @@ struct LifecycleTests {
         }
         #expect(cedar.connectionState == .unavailable("Cedar offline"))
 
-        // Switch to Harbor and verify Harbor keeps working normally.
         coordinator.selectAccount(harbor.accountID)
         harbor.selectConversation(ChatID("grp-ops"))
         harbor.setDraftText("Harbor works while Cedar is offline", for: ChatID("grp-ops"))
@@ -148,10 +137,8 @@ struct LifecycleTests {
         #expect(await harborSend.value)
         #expect(harbor.messages(for: ChatID("grp-ops")).contains(where: { $0.body == "Harbor works while Cedar is offline" }))
 
-        // Keep an unsent draft in Harbor's dm-sara before reconnecting Cedar.
         harbor.setDraftText("Unsent Harbor draft", for: ChatID("dm-sara"))
 
-        // Reconnect Cedar.
         await cedarService.setUnavailable(false, sessionGeneration: cedar.sessionGeneration)
         await cedar.reconnect()
 
