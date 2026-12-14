@@ -2,21 +2,82 @@ import AppKit
 import SwiftUI
 import TeamsLiteCore
 
-extension AccountBadgeTone {
-    var color: Color {
-        Color(nsColor: nsColor)
+enum TeamsPalette {
+    private static func dynamic(light: NSColor, dark: NSColor) -> NSColor {
+        NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+        }
     }
+
+    static let brandNS = dynamic(
+        light: NSColor(red: 0.357, green: 0.373, blue: 0.780, alpha: 1), // #5B5FC7
+        dark: NSColor(red: 0.498, green: 0.522, blue: 0.961, alpha: 1)   // #7F85F5
+    )
+    static let brandTintNS = dynamic(
+        light: NSColor(red: 0.910, green: 0.922, blue: 0.980, alpha: 1), // #E8EBFA
+        dark: NSColor(red: 0.169, green: 0.180, blue: 0.290, alpha: 1)   // #2B2E4A
+    )
+    static let chromeNS = dynamic(
+        light: NSColor(red: 0.922, green: 0.922, blue: 0.933, alpha: 1), // #EBEBEE
+        dark: NSColor(red: 0.110, green: 0.110, blue: 0.122, alpha: 1)   // #1C1C1F
+    )
+    static let sidebarNS = dynamic(
+        light: NSColor(red: 0.961, green: 0.961, blue: 0.969, alpha: 1), // #F5F5F7
+        dark: NSColor(red: 0.141, green: 0.141, blue: 0.153, alpha: 1)   // #242427
+    )
+    static let canvasNS = dynamic(
+        light: NSColor(red: 0.961, green: 0.961, blue: 0.969, alpha: 1), // #F5F5F7
+        dark: NSColor(red: 0.122, green: 0.122, blue: 0.133, alpha: 1)   // #1F1F22
+    )
+    static let cardNS = dynamic(
+        light: NSColor.white,
+        dark: NSColor(red: 0.165, green: 0.165, blue: 0.180, alpha: 1)   // #2A2A2E
+    )
+    static let cardBorderNS = dynamic(
+        light: NSColor.black.withAlphaComponent(0.08),
+        dark: NSColor.white.withAlphaComponent(0.10)
+    )
+    static let presenceOnlineNS = NSColor(red: 0.075, green: 0.631, blue: 0.055, alpha: 1) // #13A10E
+
+    static var brand: Color { Color(nsColor: brandNS) }
+    static var brandTint: Color { Color(nsColor: brandTintNS) }
+    static var chrome: Color { Color(nsColor: chromeNS) }
+    static var sidebar: Color { Color(nsColor: sidebarNS) }
+    static var canvas: Color { Color(nsColor: canvasNS) }
+    static var card: Color { Color(nsColor: cardNS) }
+    static var cardBorder: Color { Color(nsColor: cardBorderNS) }
+    static var presenceOnline: Color { Color(nsColor: presenceOnlineNS) }
+}
+
+extension AccountBadgeTone {
+    var color: Color { Color(nsColor: nsColor) }
 
     var nsColor: NSColor {
         switch self {
-        case .pine:
-            return NSColor(red: 0.14, green: 0.56, blue: 0.39, alpha: 1)
-        case .cobalt:
-            return NSColor(red: 0.18, green: 0.45, blue: 0.84, alpha: 1)
-        case .amber:
-            return NSColor(red: 0.85, green: 0.52, blue: 0.12, alpha: 1)
-        case .plum:
-            return NSColor(red: 0.56, green: 0.31, blue: 0.72, alpha: 1)
+        case .pine: return NSColor(red: 0.14, green: 0.56, blue: 0.39, alpha: 1)
+        case .cobalt: return NSColor(red: 0.18, green: 0.45, blue: 0.84, alpha: 1)
+        case .amber: return NSColor(red: 0.85, green: 0.52, blue: 0.12, alpha: 1)
+        case .plum: return NSColor(red: 0.56, green: 0.31, blue: 0.72, alpha: 1)
+        }
+    }
+}
+
+extension WorkspaceSection {
+    var symbolName: String {
+        switch self {
+        case .activity: return "bell"
+        case .chat: return "bubble.left.and.bubble.right"
+        case .calendar: return "calendar"
+        case .mail: return "envelope"
+        }
+    }
+
+    var filledSymbolName: String {
+        switch self {
+        case .activity: return "bell.fill"
+        case .chat: return "bubble.left.and.bubble.right.fill"
+        case .calendar: return "calendar"
+        case .mail: return "envelope.fill"
         }
     }
 }
@@ -24,23 +85,50 @@ extension AccountBadgeTone {
 extension ConversationKind {
     var symbolName: String {
         switch self {
-        case .direct:
-            return "person.circle"
-        case .group:
-            return "person.2"
-        case .channel:
-            return "number"
+        case .direct: return "person.circle"
+        case .group: return "person.2"
+        case .channel: return "number"
         }
     }
 }
 
 extension Conversation {
-    /// Strips a leading `#` when displayed directly beside the `number` SF Symbol.
     var iconPairedTitle: String {
-        if kind == .channel, title.hasPrefix("#") {
-            return String(title.dropFirst())
+        kind == .channel && title.hasPrefix("#") ? String(title.dropFirst()) : title
+    }
+}
+
+extension MailFolderKind {
+    var symbolName: String {
+        switch self {
+        case .inbox: return "tray"
+        case .sent: return "paperplane"
+        case .drafts: return "doc.text"
+        case .archive: return "archivebox"
+        case .junk: return "exclamationmark.octagon"
+        case .trash: return "trash"
+        case .custom: return "folder"
         }
-        return title
+    }
+}
+
+extension CalendarResponseStatus {
+    var symbolName: String {
+        switch self {
+        case .accepted, .organizer: return "checkmark.circle.fill"
+        case .tentative: return "questionmark.circle.fill"
+        case .declined: return "xmark.circle.fill"
+        case .none: return "circle"
+        }
+    }
+
+    var tintColor: Color {
+        switch self {
+        case .accepted, .organizer: return TeamsPalette.presenceOnline
+        case .tentative: return .orange
+        case .declined: return .red
+        case .none: return .secondary
+        }
     }
 }
 
@@ -53,4 +141,56 @@ enum FocusTarget: Hashable {
 
 enum ReactionPalette {
     static let quickEmojis: [String] = ["👍", "❤️", "🎉", "👀", "🚀", "🙏"]
+}
+
+func initials(for name: String) -> String {
+    let parts = name.split(whereSeparator: { $0.isWhitespace || $0 == "#" })
+    let chars = parts.prefix(2).compactMap(\.first)
+    return chars.isEmpty ? "?" : chars.map { String($0).uppercased() }.joined()
+}
+
+struct AvatarBadgeView: View {
+    let name: String
+    var size: CGFloat = 28
+    var tint: Color = TeamsPalette.brand
+    var showPresence: Bool = false
+    var isOnline: Bool = true
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            Circle()
+                .fill(tint.opacity(0.16))
+                .overlay(
+                    Text(initials(for: name))
+                        .font(.system(size: size * 0.38, weight: .semibold))
+                        .foregroundStyle(tint)
+                )
+                .frame(width: size, height: size)
+
+            if showPresence {
+                Circle()
+                    .fill(isOnline ? TeamsPalette.presenceOnline : .orange)
+                    .frame(width: max(8, size * 0.28), height: max(8, size * 0.28))
+                    .overlay(Circle().stroke(TeamsPalette.card, lineWidth: 1.5))
+                    .offset(x: 1, y: 1)
+            }
+        }
+    }
+}
+
+struct CountBadge: View {
+    let count: Int
+    var color: Color = TeamsPalette.brand
+
+    var body: some View {
+        if count > 0 {
+            Text(count > 99 ? "99+" : "\(count)")
+                .font(.system(size: 10, weight: .bold))
+                .monospacedDigit()
+                .foregroundStyle(.white)
+                .padding(.horizontal, 5.5)
+                .padding(.vertical, 1.5)
+                .background(color, in: Capsule())
+        }
+    }
 }

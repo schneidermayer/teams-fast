@@ -11,38 +11,84 @@ struct SearchOverlay: View {
 
     private var searchingMessages: Bool { coordinator.isMessageSearchPresented }
 
+    private enum SearchEntry: Identifiable {
+        case chat(MessageSearchResult)
+        case mail(MailSearchResult)
+
+        var id: String {
+            switch self {
+            case .chat(let r): return "chat-\(r.id.accountID.rawValue)-\(r.id.chatID.rawValue)-\(r.id.messageID.rawValue)"
+            case .mail(let r): return "mail-\(r.id.accountID.rawValue)-\(r.id.messageID.rawValue)"
+            }
+        }
+
+        var timestamp: Date {
+            switch self {
+            case .chat(let r): return r.timestamp
+            case .mail(let r): return r.receivedAt
+            }
+        }
+    }
+
     var body: some View {
         if searchingMessages {
-            let results = coordinator.searchMessages(matching: query, scope: coordinator.messageSearchScope)
-            panel(results, destination: \.destination, row: messageRow)
+            let chatHits = coordinator.searchMessages(matching: query, scope: coordinator.messageSearchScope, limit: 40)
+                .map(SearchEntry.chat)
+            let mailHits = coordinator.searchMail(matching: query, scope: coordinator.messageSearchScope, limit: 30)
+                .map(SearchEntry.mail)
+            let combined = (chatHits + mailHits).sorted { $0.timestamp > $1.timestamp }
+            panel(combined, onOpen: openSearchEntry, row: searchRow)
         } else {
-            panel(coordinator.quickSwitchResults(matching: query), destination: \.destination, row: chatRow)
+            panel(coordinator.quickSwitchResults(matching: query), onOpen: openQuickSwitch, row: chatRow)
         }
     }
 
     private var prompt: String {
-        if searchingMessages { return "Search local messages…" }
+        if searchingMessages { return "Search local messages & company mail…" }
         return "Jump to a chat or channel in \(coordinator.selectedWorkspace?.profile.displayName ?? "workspace")…"
     }
 
     private var emptyText: String {
         if !searchingMessages { return "No matching conversations" }
         return query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "Type to search message text or sender names locally."
-            : "No matching messages found."
+            ? "Type to search chat messages, email subjects, and senders locally."
+            : "No matching messages or emails found."
+    }
+
+    private func openQuickSwitch(_ item: QuickSwitchItem) {
+        coordinator.openDestination(item.destination)
+        finishOpen()
+    }
+
+    private func openSearchEntry(_ entry: SearchEntry) {
+        switch entry {
+        case .chat(let item):
+            coordinator.openDestination(item.destination)
+        case .mail(let item):
+            coordinator.openMail(
+                accountID: item.accountID,
+                sessionGeneration: item.sessionGeneration,
+                folderID: item.folderID,
+                messageID: item.messageID
+            )
+        }
+        finishOpen()
+    }
+
+    private func finishOpen() {
+        coordinator.isQuickSwitcherPresented = false
+        coordinator.isMessageSearchPresented = false
+        focusedTarget.wrappedValue = .composer
     }
 
     private func panel<Item: Identifiable, Row: View>(
         _ results: [Item],
-        destination: KeyPath<Item, Destination>,
+        onOpen: @escaping (Item) -> Void,
         row: @escaping (Item, Bool) -> Row
     ) -> some View {
         func open(_ index: Int) {
             guard results.indices.contains(index) else { return }
-            coordinator.openDestination(results[index][keyPath: destination])
-            coordinator.isQuickSwitcherPresented = false
-            coordinator.isMessageSearchPresented = false
-            focusedTarget.wrappedValue = .composer
+            onOpen(results[index])
         }
 
         return ZStack {
@@ -102,7 +148,7 @@ struct SearchOverlay: View {
                     .frame(maxHeight: searchingMessages ? 340 : 280)
                 }
             }
-            .frame(width: searchingMessages ? 600 : 480)
+            .frame(width: searchingMessages ? 620 : 480)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -114,10 +160,7 @@ struct SearchOverlay: View {
         .onChange(of: query) { highlightedIndex = 0 }
         .onChange(of: coordinator.messageSearchScope) { highlightedIndex = 0 }
         .onChange(of: results.count) { highlightedIndex = min(highlightedIndex, max(0, results.count - 1)) }
-        .onKeyPress(.escape) {
-            onDismiss()
-            return .handled
-        }
+        .onKeyPress(.escape) { onDismiss(); return .handled }
         .onKeyPress(.downArrow) {
             if highlightedIndex + 1 < results.count { highlightedIndex += 1 }
             return .handled
@@ -126,12 +169,9 @@ struct SearchOverlay: View {
             highlightedIndex = max(highlightedIndex - 1, 0)
             return .handled
         }
-        .onKeyPress(.return) {
-            open(highlightedIndex)
-            return .handled
-        }
+        .onKeyPress(.return) { open(highlightedIndex); return .handled }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(searchingMessages ? "Local message search" : "Quick switcher")
+        .accessibilityLabel(searchingMessages ? "Local message and mail search" : "Quick switcher")
     }
 
     private func chatRow(_ item: QuickSwitchItem, isHighlighted: Bool) -> some View {
@@ -142,8 +182,7 @@ struct SearchOverlay: View {
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.kind == .channel && item.title.hasPrefix("#") ? String(item.title.dropFirst()) : item.title)
-                    .font(.body)
-                    .fontWeight(.medium)
+                    .font(.body.weight(.medium))
                     .foregroundStyle(isHighlighted ? .white : .primary)
                 if let subtitle = item.subtitle, !subtitle.isEmpty {
                     Text(subtitle)
@@ -165,26 +204,59 @@ struct SearchOverlay: View {
 
             if item.unreadCount > 0 {
                 Text("\(item.unreadCount)")
-                    .font(.caption2)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(isHighlighted ? Color.primary : Color.white)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(isHighlighted ? TeamsPalette.brand : Color.white)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(isHighlighted ? Color.white : Color.accentColor, in: Capsule())
+                    .background(isHighlighted ? Color.white : TeamsPalette.brand, in: Capsule())
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(isHighlighted ? Color.accentColor : Color.clear)
-        )
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(isHighlighted ? TeamsPalette.brand : Color.clear))
         .contentShape(Rectangle())
         .accessibilityLabel("\(item.title), \(item.kind.accessibleKindLabel) in \(item.accountName)\(item.unreadCount > 0 ? ", \(item.unreadCount) unread" : "")")
     }
 
-    private func messageRow(_ item: MessageSearchResult, isHighlighted: Bool) -> some View {
-        let toneColor = coordinator.workspaces[item.destination.accountID]?.profile.badgeTone.color ?? .accentColor
+    @ViewBuilder
+    private func searchRow(_ entry: SearchEntry, isHighlighted: Bool) -> some View {
+        switch entry {
+        case .chat(let item):
+            resultCard(
+                accountID: item.destination.accountID,
+                accountName: item.accountName,
+                kindBadge: item.isThreadReply ? "Thread" : "Chat",
+                title: item.conversationTitle,
+                senderName: item.senderName,
+                body: item.body,
+                timestamp: item.timestamp,
+                isHighlighted: isHighlighted
+            )
+        case .mail(let item):
+            resultCard(
+                accountID: item.accountID,
+                accountName: item.accountName,
+                kindBadge: "Mail",
+                title: item.subject,
+                senderName: item.senderName,
+                body: item.preview,
+                timestamp: item.receivedAt,
+                isHighlighted: isHighlighted
+            )
+        }
+    }
+
+    private func resultCard(
+        accountID: AccountID,
+        accountName: String,
+        kindBadge: String,
+        title: String,
+        senderName: String,
+        body: String,
+        timestamp: Date,
+        isHighlighted: Bool
+    ) -> some View {
+        let toneColor = coordinator.workspaces[accountID]?.profile.badgeTone.color ?? TeamsPalette.brand
 
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
@@ -192,45 +264,38 @@ struct SearchOverlay: View {
                     .fill(isHighlighted ? .white : toneColor)
                     .frame(width: 7, height: 7)
 
-                Text(item.accountName)
-                    .font(.caption)
-                    .fontWeight(.semibold)
+                Text(accountName)
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(isHighlighted ? .white : toneColor)
 
                 Text("·")
                     .font(.caption)
                     .foregroundStyle(isHighlighted ? .white.opacity(0.75) : .secondary)
 
-                Text(item.conversationTitle)
-                    .font(.caption)
-                    .fontWeight(.medium)
+                Text(title)
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(isHighlighted ? .white : .primary)
+                    .lineLimit(1)
 
-                if item.isThreadReply {
-                    Text("Thread")
-                        .font(.caption2)
-                        .foregroundStyle(isHighlighted ? .white : .secondary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(
-                            (isHighlighted ? Color.white.opacity(0.2) : Color.primary.opacity(0.08)),
-                            in: Capsule()
-                        )
-                }
+                Text(kindBadge)
+                    .font(.caption2)
+                    .foregroundStyle(isHighlighted ? .white : .secondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background((isHighlighted ? Color.white.opacity(0.2) : Color.primary.opacity(0.08)), in: Capsule())
 
                 Spacer()
 
-                Text(item.timestamp.formatted(date: .numeric, time: .shortened))
+                Text(timestamp.formatted(date: .numeric, time: .shortened))
                     .font(.caption2)
                     .foregroundStyle(isHighlighted ? .white.opacity(0.8) : .secondary)
             }
 
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(item.senderName)
-                    .font(.callout)
-                    .fontWeight(.semibold)
+                Text(senderName)
+                    .font(.callout.weight(.semibold))
                     .foregroundStyle(isHighlighted ? .white : .primary)
-                Text(item.body)
+                Text(body)
                     .font(.callout)
                     .foregroundStyle(isHighlighted ? .white.opacity(0.9) : .secondary)
                     .lineLimit(2)
@@ -239,11 +304,8 @@ struct SearchOverlay: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(isHighlighted ? Color.accentColor : Color.clear)
-        )
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(isHighlighted ? TeamsPalette.brand : Color.clear))
         .contentShape(Rectangle())
-        .accessibilityLabel("\(item.accountName), \(item.conversationTitle), \(item.senderName): \(item.body)")
+        .accessibilityLabel("\(accountName), \(title), \(senderName): \(body)")
     }
 }

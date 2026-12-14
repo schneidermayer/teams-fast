@@ -59,6 +59,12 @@ struct EntraOAuthTests {
         #expect(throws: EntraOAuthError.authorizationDenied(code: "access_denied", description: "User cancelled")) {
             _ = try client.parseCallbackURL(denied, expectedState: "state-xyz")
         }
+
+        let readAll = EntraOAuthConfiguration.scopes(allowSend: false, includeCalendar: true, includeMail: true)
+        #expect(readAll == ["offline_access", "User.Read", "Chat.Read", "Calendars.Read", "Mail.Read"])
+
+        let writeAll = EntraOAuthConfiguration.scopes(allowSend: true, includeCalendar: true, includeMail: true)
+        #expect(writeAll == ["offline_access", "User.Read", "Chat.Read", "ChatMessage.Send", "Calendars.ReadWrite", "Mail.ReadWrite", "Mail.Send"])
     }
 
     @Test("Code exchange posts form-urlencoded PKCE verifier and /me verifies Microsoft user identity")

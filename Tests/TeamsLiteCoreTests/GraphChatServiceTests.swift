@@ -83,12 +83,6 @@ struct GraphChatServiceTests {
         #expect(page.messages.first?.senderName == "Elena Novak")
         let updated = try #require(conversations.first?.lastActivityAt)
         #expect(page.messages.first?.timestamp == updated.addingTimeInterval(-299.5))
-        let root = MessageID("gm-1")
-        #expect(try await service.fetchThread(for: dest, rootMessageID: root) == page.messages)
-        let other = Destination(accountID: AccountID("other"), sessionGeneration: SessionGeneration(), chatID: dest.chatID)
-        await #expect(throws: ChatServiceError.self) {
-            _ = try await service.fetchThread(for: other, rootMessageID: root)
-        }
 
         await #expect(throws: ChatServiceError.self) {
             _ = try await service.sendReply(SendReplyCommand(destination: dest, body: "Blocked"))

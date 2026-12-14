@@ -116,6 +116,15 @@ struct TeamsLiteCommands: Commands {
 
             Divider()
 
+            ForEach(Array(WorkspaceSection.allCases.enumerated()), id: \.element.id) { index, section in
+                Button("Go to \(section.title)") {
+                    coordinator.selectedWorkspace?.activeSection = section
+                }
+                .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: [.command, .option])
+            }
+
+            Divider()
+
             ForEach(Array(coordinator.orderedWorkspaces.enumerated()), id: \.element.id) { index, workspace in
                 if index < 9 {
                     Button("Switch to \(workspace.profile.displayName)") {

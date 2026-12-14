@@ -10,6 +10,7 @@ struct ComposerView: View {
         let draft = workspace.draft(for: chatID)
         let pending = workspace.pendingSends(for: chatID)
         let toneColor = workspace.profile.badgeTone.color
+        let isFocused = focusedTarget.wrappedValue == .composer
 
         VStack(alignment: .leading, spacing: 8) {
             if let errorMessage = workspace.lastErrorMessage {
@@ -18,13 +19,10 @@ struct ComposerView: View {
                         .foregroundStyle(.orange)
                     Text(errorMessage)
                         .font(.caption)
-                        .foregroundStyle(.primary)
                     Spacer()
-                    Button("Dismiss") {
-                        workspace.clearError()
-                    }
-                    .buttonStyle(.borderless)
-                    .font(.caption)
+                    Button("Dismiss") { workspace.clearError() }
+                        .buttonStyle(.borderless)
+                        .font(.caption)
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
@@ -67,18 +65,17 @@ struct ComposerView: View {
                         .accessibilityLabel("Cancel thread reply")
                     }
                     .font(.caption)
-                    .foregroundStyle(toneColor)
+                    .foregroundStyle(TeamsPalette.brand)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
-                    .background(toneColor.opacity(0.12), in: Capsule())
+                    .background(TeamsPalette.brandTint, in: Capsule())
                 }
 
                 Spacer()
 
                 if !pending.isEmpty {
                     HStack(spacing: 4) {
-                        ProgressView()
-                            .controlSize(.mini)
+                        ProgressView().controlSize(.mini)
                         Text("Sending…")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
@@ -90,41 +87,37 @@ struct ComposerView: View {
                 TextField(
                     workspace.isReadOnly
                         ? "Read-only preview — sending disabled"
-                        : (draft.replyingToMessageID == nil ? "Write a message…" : "Reply in thread…"),
+                        : (draft.replyingToMessageID == nil ? "Type a message" : "Reply in thread…"),
                     text: draftTextBinding,
                     axis: .vertical
                 )
                 .textFieldStyle(.plain)
                 .lineLimit(1...5)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(TeamsPalette.card, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(isFocused ? TeamsPalette.brand : TeamsPalette.cardBorder, lineWidth: isFocused ? 1.5 : 1)
                 )
                 .focused(focusedTarget, equals: .composer)
-                .onSubmit {
-                    submit()
-                }
+                .onSubmit(submit)
                 .accessibilityLabel("Message composer for \(workspace.profile.displayName)")
 
-                Button {
-                    submit()
-                } label: {
+                Button(action: submit) {
                     Image(systemName: "paperplane.fill")
-                        .font(.body)
-                        .frame(width: 30, height: 30)
+                        .font(.system(size: 13))
+                        .frame(width: 32, height: 32)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(toneColor)
+                .tint(TeamsPalette.brand)
                 .disabled(draft.isEmpty || !workspace.connectionState.isConnected || workspace.isReadOnly)
                 .accessibilityLabel("Send message as \(workspace.profile.userDisplayName) in \(workspace.profile.displayName)")
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 18)
         .padding(.vertical, 12)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(TeamsPalette.canvas)
     }
 
     private var draftTextBinding: Binding<String> {

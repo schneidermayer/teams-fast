@@ -1,57 +1,80 @@
 import Foundation
 
+private actor AsyncGate {
+    private var shouldSuspend = false
+    private var resumeContinuation: CheckedContinuation<Void, Never>?
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func arm() { shouldSuspend = true }
+
+    func pauseIfArmed() async {
+        guard shouldSuspend else { return }
+        shouldSuspend = false
+        waiters.forEach { $0.resume() }
+        waiters.removeAll()
+        await withCheckedContinuation { resumeContinuation = $0 }
+    }
+
+    func waitUntilSuspended() async {
+        guard resumeContinuation == nil else { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func resume() {
+        resumeContinuation?.resume()
+        resumeContinuation = nil
+    }
+}
+
 public actor DemoChatService: ChatService {
     public let profile: AccountProfile
+    public nonisolated var supportsCalendar: Bool { true }
+    public nonisolated var supportsMail: Bool { true }
 
     private var conversations: [ChatID: Conversation]
     private let conversationOrder: [ChatID]
     private var messagesByChat: [ChatID: [ChatMessage]]
-    private var isUnavailable: Bool = false
-    private var unavailableReason: String = "Workspace temporarily unavailable"
+    private var calendarEvents: [CalendarEvent]
+    private var mailFolders: [MailFolder]
+    private var mailMessages: [MailMessage]
+
+    private var isUnavailable = false
+    private var unavailableReason = "Workspace temporarily unavailable"
     private var failNextSendReason: String?
     private var failNextReactionReason: String?
-    private var nextMessageCounter: Int = 1
-    private var nextSyntheticIncomingCounter: Int = 1
+    private var failNextCalendarReason: String?
+    private var failNextMailReason: String?
+    private var nextMessageCounter = 1
+    private var nextEventCounter = 1
+    private var nextMailCounter = 1
+    private var nextSyntheticIncomingCounter = 1
     private var streamContinuations: [UUID: AsyncStream<ChatEvent>.Continuation] = [:]
 
-    private var shouldSuspendNextSend: Bool = false
-    private var sendResumeContinuation: CheckedContinuation<Void, Never>?
-    private var sendSuspendedWaiters: [CheckedContinuation<Void, Never>] = []
+    private let sendGate = AsyncGate()
+    private let loadGate = AsyncGate()
 
-    private var shouldSuspendNextLoad: Bool = false
-    private var loadResumeContinuation: CheckedContinuation<Void, Never>?
-    private var loadSuspendedWaiters: [CheckedContinuation<Void, Never>] = []
-
-    public private(set) var listConversationsCallCount: Int = 0
+    public private(set) var listConversationsCallCount = 0
 
     public init(seed: AccountSeed) {
         self.profile = seed.profile
         self.conversations = Dictionary(seed.conversations.map { ($0.chatID, $0) }, uniquingKeysWith: { _, last in last })
         self.conversationOrder = seed.conversations.map(\.chatID)
         self.messagesByChat = seed.messagesByChat
+        self.calendarEvents = seed.calendarEvents
+        self.mailFolders = seed.mailFolders
+        self.mailMessages = seed.mailMessages
     }
 
-    // MARK: - ChatService
+    // MARK: - Chat
 
     public func listConversations(
         accountID: AccountID,
         sessionGeneration: SessionGeneration
     ) async throws -> [Conversation] {
         listConversationsCallCount += 1
-        if shouldSuspendNextLoad {
-            shouldSuspendNextLoad = false
-            loadSuspendedWaiters.forEach { $0.resume() }
-            loadSuspendedWaiters.removeAll()
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                loadResumeContinuation = continuation
-            }
-        }
-        try checkAvailability(for: accountID)
+        await loadGate.pauseIfArmed()
+        try checkAvailability()
         return conversationOrder.compactMap { conversations[$0] }
-    }
-
-    public func fetchMessages(for destination: Destination, limit: Int) async throws -> MessagePage {
-        try await fetchMessages(for: destination, limit: limit, before: nil)
     }
 
     public func fetchMessages(
@@ -59,7 +82,7 @@ public actor DemoChatService: ChatService {
         limit: Int,
         before messageID: MessageID?
     ) async throws -> MessagePage {
-        try checkAvailability(for: destination.accountID)
+        try checkAvailability()
         guard conversations[destination.chatID] != nil else {
             throw ChatServiceError.conversationNotFound(destination.chatID)
         }
@@ -73,25 +96,9 @@ public actor DemoChatService: ChatService {
         )
     }
 
-    public func fetchThread(for destination: Destination, rootMessageID: MessageID) async throws -> [ChatMessage] {
-        try checkAvailability(for: destination.accountID)
-        guard conversations[destination.chatID] != nil else {
-            throw ChatServiceError.conversationNotFound(destination.chatID)
-        }
-        let all = messagesByChat[destination.chatID] ?? []
-        return all.filter { $0.messageID == rootMessageID || $0.parentMessageID == rootMessageID }
-    }
-
     public func sendReply(_ command: SendReplyCommand) async throws -> ChatMessage {
-        if shouldSuspendNextSend {
-            shouldSuspendNextSend = false
-            sendSuspendedWaiters.forEach { $0.resume() }
-            sendSuspendedWaiters.removeAll()
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                sendResumeContinuation = continuation
-            }
-        }
-        try checkAvailability(for: command.destination.accountID)
+        await sendGate.pauseIfArmed()
+        try checkAvailability()
         if let reason = failNextSendReason {
             failNextSendReason = nil
             throw ChatServiceError.sendFailed(reason)
@@ -104,11 +111,7 @@ public actor DemoChatService: ChatService {
         nextMessageCounter += 1
         let now = Date()
         let message = ChatMessage(
-            key: MessageKey(
-                accountID: profile.id,
-                chatID: command.destination.chatID,
-                messageID: messageID
-            ),
+            key: MessageKey(accountID: profile.id, chatID: command.destination.chatID, messageID: messageID),
             senderName: profile.userDisplayName,
             isFromCurrentUser: true,
             body: command.body,
@@ -122,7 +125,7 @@ public actor DemoChatService: ChatService {
     }
 
     public func toggleReaction(_ command: ToggleReactionCommand) async throws -> ChatMessage {
-        try checkAvailability(for: command.destination.accountID)
+        try checkAvailability()
         if let reason = failNextReactionReason {
             failNextReactionReason = nil
             throw ChatServiceError.sendFailed(reason)
@@ -146,15 +149,220 @@ public actor DemoChatService: ChatService {
     ) -> AsyncStream<ChatEvent> {
         let streamID = UUID()
         return AsyncStream { continuation in
-            Task {
-                await self.registerStream(id: streamID, continuation: continuation)
-            }
+            Task { await self.registerStream(id: streamID, continuation: continuation) }
             continuation.onTermination = { @Sendable _ in
-                Task {
-                    await self.unregisterStream(id: streamID)
-                }
+                Task { await self.unregisterStream(id: streamID) }
             }
         }
+    }
+
+    // MARK: - Calendar
+
+    public func listCalendarEvents(
+        accountID: AccountID,
+        sessionGeneration: SessionGeneration,
+        from: Date,
+        to: Date
+    ) async throws -> [CalendarEvent] {
+        try checkAvailability()
+        return calendarEvents
+            .filter { $0.end >= from && $0.start <= to }
+            .sorted { ($0.start, $0.eventID.rawValue) < ($1.start, $1.eventID.rawValue) }
+    }
+
+    public func respondToCalendarEvent(
+        accountID: AccountID,
+        sessionGeneration: SessionGeneration,
+        eventID: CalendarEventID,
+        response: CalendarResponseStatus
+    ) async throws -> CalendarEvent {
+        try checkAvailability()
+        if let reason = failNextCalendarReason {
+            failNextCalendarReason = nil
+            throw ChatServiceError.sendFailed(reason)
+        }
+        guard let index = calendarEvents.firstIndex(where: { $0.eventID == eventID }) else {
+            throw ChatServiceError.eventNotFound(eventID)
+        }
+        calendarEvents[index].responseStatus = response
+        return calendarEvents[index]
+    }
+
+    public func createCalendarEvent(_ request: CreateCalendarEventRequest) async throws -> CalendarEvent {
+        try checkAvailability()
+        if let reason = failNextCalendarReason {
+            failNextCalendarReason = nil
+            throw ChatServiceError.sendFailed(reason)
+        }
+        let id = CalendarEventID("local-evt-\(nextEventCounter)")
+        nextEventCounter += 1
+        let attendees = request.attendeeEmails.map { CalendarAttendee(name: $0, email: $0, status: .none) }
+        let meetingURL = request.isOnlineMeeting
+            ? URL(string: "https://teams.microsoft.com/l/meetup-join/demo-\(id.rawValue)")
+            : nil
+        let event = CalendarEvent(
+            key: CalendarEventKey(accountID: profile.id, eventID: id),
+            subject: request.subject,
+            start: request.start,
+            end: max(request.end, request.start.addingTimeInterval(15 * 60)),
+            isAllDay: request.isAllDay,
+            location: request.location?.isEmpty == false ? request.location : (request.isOnlineMeeting ? "Microsoft Teams Meeting" : nil),
+            organizerName: profile.userDisplayName,
+            attendees: attendees,
+            bodyPreview: request.notes,
+            onlineMeetingURL: meetingURL,
+            responseStatus: .organizer
+        )
+        calendarEvents.append(event)
+        calendarEvents.sort { ($0.start, $0.eventID.rawValue) < ($1.start, $1.eventID.rawValue) }
+        return event
+    }
+
+    public func deleteCalendarEvent(
+        accountID: AccountID,
+        sessionGeneration: SessionGeneration,
+        eventID: CalendarEventID
+    ) async throws {
+        try checkAvailability()
+        if let reason = failNextCalendarReason {
+            failNextCalendarReason = nil
+            throw ChatServiceError.sendFailed(reason)
+        }
+        guard let index = calendarEvents.firstIndex(where: { $0.eventID == eventID }) else {
+            throw ChatServiceError.eventNotFound(eventID)
+        }
+        calendarEvents.remove(at: index)
+    }
+
+    // MARK: - Mail
+
+    public func listMailFolders(
+        accountID: AccountID,
+        sessionGeneration: SessionGeneration
+    ) async throws -> [MailFolder] {
+        try checkAvailability()
+        return mailFolders.map { folder in
+            let inFolder = mailMessages.filter { $0.folderID == folder.id }
+            var updated = folder
+            updated.totalCount = inFolder.count
+            updated.unreadCount = inFolder.filter { !$0.isRead }.count
+            return updated
+        }
+    }
+
+    public func listMailMessages(
+        accountID: AccountID,
+        sessionGeneration: SessionGeneration,
+        folderID: MailFolderID,
+        limit: Int
+    ) async throws -> [MailMessage] {
+        try checkAvailability()
+        return Array(
+            mailMessages
+                .filter { $0.folderID == folderID }
+                .sorted { ($0.receivedAt, $0.messageID.rawValue) > ($1.receivedAt, $1.messageID.rawValue) }
+                .prefix(limit)
+        )
+    }
+
+    public func setMailRead(
+        accountID: AccountID,
+        sessionGeneration: SessionGeneration,
+        messageID: MailMessageID,
+        isRead: Bool
+    ) async throws -> MailMessage {
+        try checkAvailability()
+        if let reason = failNextMailReason {
+            failNextMailReason = nil
+            throw ChatServiceError.sendFailed(reason)
+        }
+        guard let index = mailMessages.firstIndex(where: { $0.messageID == messageID }) else {
+            throw ChatServiceError.mailNotFound(messageID)
+        }
+        mailMessages[index].isRead = isRead
+        return mailMessages[index]
+    }
+
+    public func setMailFlagged(
+        accountID: AccountID,
+        sessionGeneration: SessionGeneration,
+        messageID: MailMessageID,
+        isFlagged: Bool
+    ) async throws -> MailMessage {
+        try checkAvailability()
+        if let reason = failNextMailReason {
+            failNextMailReason = nil
+            throw ChatServiceError.sendFailed(reason)
+        }
+        guard let index = mailMessages.firstIndex(where: { $0.messageID == messageID }) else {
+            throw ChatServiceError.mailNotFound(messageID)
+        }
+        mailMessages[index].isFlagged = isFlagged
+        return mailMessages[index]
+    }
+
+    public func moveMailMessage(
+        accountID: AccountID,
+        sessionGeneration: SessionGeneration,
+        messageID: MailMessageID,
+        toFolderID: MailFolderID
+    ) async throws -> MailMessage {
+        try checkAvailability()
+        if let reason = failNextMailReason {
+            failNextMailReason = nil
+            throw ChatServiceError.sendFailed(reason)
+        }
+        guard let index = mailMessages.firstIndex(where: { $0.messageID == messageID }) else {
+            throw ChatServiceError.mailNotFound(messageID)
+        }
+        mailMessages[index].folderID = toFolderID
+        return mailMessages[index]
+    }
+
+    public func deleteMailMessage(
+        accountID: AccountID,
+        sessionGeneration: SessionGeneration,
+        messageID: MailMessageID
+    ) async throws {
+        try checkAvailability()
+        if let reason = failNextMailReason {
+            failNextMailReason = nil
+            throw ChatServiceError.sendFailed(reason)
+        }
+        guard let index = mailMessages.firstIndex(where: { $0.messageID == messageID }) else {
+            throw ChatServiceError.mailNotFound(messageID)
+        }
+        mailMessages.remove(at: index)
+    }
+
+    public func sendMail(_ command: SendMailCommand) async throws -> MailMessage {
+        try checkAvailability()
+        if let reason = failNextMailReason {
+            failNextMailReason = nil
+            throw ChatServiceError.sendFailed(reason)
+        }
+        let id = MailMessageID("local-mail-\(nextMailCounter)")
+        nextMailCounter += 1
+        let domain = profile.displayName.lowercased() + ".example"
+        let sender = MailAddress(
+            name: profile.userDisplayName,
+            address: "\(profile.userDisplayName.split(separator: " ").first?.lowercased() ?? "user")@\(domain)"
+        )
+        let preview = command.body.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sent = MailMessage(
+            key: MailMessageKey(accountID: profile.id, messageID: id),
+            folderID: .sent,
+            subject: command.subject,
+            from: sender,
+            to: command.to.map { MailAddress(name: $0, address: $0) },
+            cc: command.cc.map { MailAddress(name: $0, address: $0) },
+            receivedAt: Date(),
+            bodyPreview: String(preview.prefix(120)),
+            bodyText: command.body,
+            isRead: true
+        )
+        mailMessages.insert(sent, at: 0)
+        return sent
     }
 
     // MARK: - Deterministic Demo & Test Controls
@@ -167,59 +375,27 @@ public actor DemoChatService: ChatService {
         self.isUnavailable = unavailable
         self.unavailableReason = reason
         let state: WorkspaceConnectionState = unavailable ? .unavailable(reason) : .connected
-        let event = ChatEvent(
+        broadcast(ChatEvent(
             eventID: EventID("conn-\(UUID().uuidString)"),
             accountID: profile.id,
             sessionGeneration: sessionGeneration,
-            chatID: nil,
             payload: .connectionChanged(state)
-        )
-        broadcast(event)
+        ))
     }
 
-    public func currentUnavailableState() -> Bool {
-        isUnavailable
-    }
+    public func currentUnavailableState() -> Bool { isUnavailable }
+    public func setFailNextSendOnce(reason: String? = "Simulated delivery failure") { failNextSendReason = reason }
+    public func setFailNextReactionOnce(reason: String? = "Simulated reaction failure") { failNextReactionReason = reason }
+    public func setFailNextCalendarMutationOnce(reason: String? = "Simulated calendar update failure") { failNextCalendarReason = reason }
+    public func setFailNextMailMutationOnce(reason: String? = "Simulated mail update failure") { failNextMailReason = reason }
 
-    public func setFailNextSendOnce(reason: String? = "Simulated delivery failure") {
-        failNextSendReason = reason
-    }
+    public func suspendNextSend() async { await sendGate.arm() }
+    public func waitUntilSendSuspended() async { await sendGate.waitUntilSuspended() }
+    public func resumeSuspendedSend() async { await sendGate.resume() }
 
-    public func setFailNextReactionOnce(reason: String? = "Simulated reaction failure") {
-        failNextReactionReason = reason
-    }
-
-    public func suspendNextSend() {
-        shouldSuspendNextSend = true
-    }
-
-    public func waitUntilSendSuspended() async {
-        if sendResumeContinuation != nil { return }
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            sendSuspendedWaiters.append(continuation)
-        }
-    }
-
-    public func resumeSuspendedSend() {
-        sendResumeContinuation?.resume()
-        sendResumeContinuation = nil
-    }
-
-    public func suspendNextLoad() {
-        shouldSuspendNextLoad = true
-    }
-
-    public func waitUntilLoadSuspended() async {
-        if loadResumeContinuation != nil { return }
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            loadSuspendedWaiters.append(continuation)
-        }
-    }
-
-    public func resumeSuspendedLoad() {
-        loadResumeContinuation?.resume()
-        loadResumeContinuation = nil
-    }
+    public func suspendNextLoad() async { await loadGate.arm() }
+    public func waitUntilLoadSuspended() async { await loadGate.waitUntilSuspended() }
+    public func resumeSuspendedLoad() async { await loadGate.resume() }
 
     @discardableResult
     public func injectIncomingMessage(
@@ -255,9 +431,7 @@ public actor DemoChatService: ChatService {
         return event
     }
 
-    public func emitRawEvent(_ event: ChatEvent) {
-        broadcast(event)
-    }
+    public func emitRawEvent(_ event: ChatEvent) { broadcast(event) }
 
     @discardableResult
     public func injectIncomingReaction(
@@ -272,13 +446,17 @@ public actor DemoChatService: ChatService {
         if let index = messagesByChat[chatID]?.firstIndex(where: { $0.messageID == messageID }) {
             messagesByChat[chatID]?[index].setReaction(emoji, from: reactor, isAdded: isAdded)
         }
-        let messageKey = MessageKey(accountID: profile.id, chatID: chatID, messageID: messageID)
         let event = ChatEvent(
             eventID: eventID,
             accountID: profile.id,
             sessionGeneration: sessionGeneration,
             chatID: chatID,
-            payload: .reactionUpdated(messageKey: messageKey, emoji: emoji, reactor: reactor, isAdded: isAdded)
+            payload: .reactionUpdated(
+                messageKey: MessageKey(accountID: profile.id, chatID: chatID, messageID: messageID),
+                emoji: emoji,
+                reactor: reactor,
+                isAdded: isAdded
+            )
         )
         broadcast(event)
         return event
@@ -297,26 +475,20 @@ public actor DemoChatService: ChatService {
             ("Priya Nair", "Can we confirm the release checklist before 14:00?"),
         ]
         let sample = samples[(index - 1) % samples.count]
-        let body = "[\(profile.displayName)] \(sample.body) (#\(index))"
-        let messageID = MessageID("demo-in-\(index)")
-        let eventID = EventID("demo-evt-\(profile.id.rawValue)-\(index)")
         return injectIncomingMessage(
             chatID: chatID,
-            messageID: messageID,
+            messageID: MessageID("demo-in-\(index)"),
             senderName: sample.sender,
-            body: body,
-            eventID: eventID,
+            body: "[\(profile.displayName)] \(sample.body) (#\(index))",
+            eventID: EventID("demo-evt-\(profile.id.rawValue)-\(index)"),
             sessionGeneration: sessionGeneration
         )
     }
 
     // MARK: - Private
 
-    private func checkAvailability(for accountID: AccountID) throws {
+    private func checkAvailability() throws {
         try Task.checkCancellation()
-        guard accountID == profile.id else {
-            throw ChatServiceError.unavailable("Account mismatch for demo service.")
-        }
         if isUnavailable { throw ChatServiceError.unavailable(unavailableReason) }
     }
 

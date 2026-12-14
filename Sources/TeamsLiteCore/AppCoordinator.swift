@@ -206,6 +206,7 @@ public final class AppCoordinator {
         }
 
         selectedAccountID = destination.accountID
+        workspace.activeSection = .chat
         workspace.selectConversation(
             destination.chatID,
             threadRootMessageID: destination.threadRootMessageID
@@ -220,6 +221,42 @@ public final class AppCoordinator {
             highlightedMessageKey = key
             scrollTargetToken = UUID()
         }
+        return true
+    }
+
+    @discardableResult
+    public func openMail(
+        accountID: AccountID,
+        sessionGeneration: SessionGeneration,
+        folderID: MailFolderID,
+        messageID: MailMessageID
+    ) -> Bool {
+        guard let workspace = workspaces[accountID],
+              !workspace.isSignedOut,
+              workspace.sessionGeneration == sessionGeneration
+        else { return false }
+
+        selectedAccountID = accountID
+        workspace.activeSection = .mail
+        workspace.selectMailFolder(folderID)
+        workspace.selectMail(messageID)
+        return true
+    }
+
+    @discardableResult
+    public func openCalendarEvent(
+        accountID: AccountID,
+        sessionGeneration: SessionGeneration,
+        eventID: CalendarEventID
+    ) -> Bool {
+        guard let workspace = workspaces[accountID],
+              !workspace.isSignedOut,
+              workspace.sessionGeneration == sessionGeneration
+        else { return false }
+
+        selectedAccountID = accountID
+        workspace.activeSection = .calendar
+        workspace.selectCalendarEvent(eventID)
         return true
     }
 
@@ -309,7 +346,7 @@ public final class AppCoordinator {
         return nil
     }
 
-    // MARK: - Local Message Search
+    // MARK: - Local Message & Mail Search
 
     public func searchMessages(
         matching query: String,
@@ -327,11 +364,35 @@ public final class AppCoordinator {
         }
     }
 
+    public func searchMail(
+        matching query: String,
+        scope: MessageSearchScope = .currentWorkspace,
+        limit: Int = 60
+    ) -> [MailSearchResult] {
+        guard limit > 0 else { return [] }
+        switch scope {
+        case .currentWorkspace:
+            return selectedWorkspace?.searchMail(matching: query, limit: limit) ?? []
+        case .allWorkspaces:
+            var combined = orderedWorkspaces.flatMap { $0.searchMail(matching: query, limit: limit) }
+            combined.sort(by: MailSearchResult.newestFirst)
+            return Array(combined.prefix(limit))
+        }
+    }
+
     // MARK: - Meeting Handoff
 
     public func meetingHandoffRequest(
         for url: URL,
         in conversation: Conversation,
+        workspace: AccountWorkspace
+    ) -> MeetingHandoffRequest? {
+        meetingHandoffRequest(for: url, title: conversation.title, workspace: workspace)
+    }
+
+    public func meetingHandoffRequest(
+        for url: URL,
+        title: String,
         workspace: AccountWorkspace
     ) -> MeetingHandoffRequest? {
         guard MeetingHandoff.isPermittedMeetingURL(url) else { return nil }
@@ -341,7 +402,7 @@ public final class AppCoordinator {
             accountDisplayName: workspace.profile.displayName,
             userDisplayName: workspace.profile.userDisplayName,
             tenantName: workspace.profile.tenantName,
-            chatTitle: conversation.title
+            chatTitle: title
         )
     }
 

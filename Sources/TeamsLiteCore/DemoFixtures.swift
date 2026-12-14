@@ -4,15 +4,24 @@ public struct AccountSeed: Equatable, Sendable {
     public let profile: AccountProfile
     public let conversations: [Conversation]
     public let messagesByChat: [ChatID: [ChatMessage]]
+    public let calendarEvents: [CalendarEvent]
+    public let mailFolders: [MailFolder]
+    public let mailMessages: [MailMessage]
 
     public init(
         profile: AccountProfile,
         conversations: [Conversation],
-        messagesByChat: [ChatID: [ChatMessage]]
+        messagesByChat: [ChatID: [ChatMessage]],
+        calendarEvents: [CalendarEvent] = [],
+        mailFolders: [MailFolder] = [],
+        mailMessages: [MailMessage] = []
     ) {
         self.profile = profile
         self.conversations = conversations
         self.messagesByChat = messagesByChat
+        self.calendarEvents = calendarEvents
+        self.mailFolders = mailFolders
+        self.mailMessages = mailMessages
     }
 }
 
@@ -228,7 +237,10 @@ public enum DemoFixtures {
                 grpRelease: releaseMessages,
                 chGeneral: generalMessages,
                 chDesign: designMessages,
-            ]
+            ],
+            calendarEvents: makeCedarCalendar(profile: profile),
+            mailFolders: makeDefaultMailFolders(accountID: accountID),
+            mailMessages: makeCedarMail(profile: profile)
         )
     }
 
@@ -320,7 +332,10 @@ public enum DemoFixtures {
                 dmSara: saraMessages,
                 grpOps: opsMessages,
                 chGeneral: generalMessages,
-            ]
+            ],
+            calendarEvents: makeHarborCalendar(profile: profile),
+            mailFolders: makeDefaultMailFolders(accountID: accountID),
+            mailMessages: makeHarborMail(profile: profile)
         )
     }
 
@@ -411,6 +426,254 @@ public enum DemoFixtures {
             conversations: conversations,
             messagesByChat: messagesByChat
         )
+    }
+
+    private static func makeDefaultMailFolders(accountID: AccountID) -> [MailFolder] {
+        [
+            MailFolder(id: .inbox, accountID: accountID, kind: .inbox, displayName: "Inbox"),
+            MailFolder(id: .sent, accountID: accountID, kind: .sent, displayName: "Sent"),
+            MailFolder(id: .drafts, accountID: accountID, kind: .drafts, displayName: "Drafts"),
+            MailFolder(id: .archive, accountID: accountID, kind: .archive, displayName: "Archive"),
+            MailFolder(id: .trash, accountID: accountID, kind: .trash, displayName: "Trash"),
+        ]
+    }
+
+    private static func makeCedarCalendar(profile: AccountProfile) -> [CalendarEvent] {
+        let id = profile.id
+        let d = { (hours: Double) in baseDate.addingTimeInterval(hours * 3600) }
+        return [
+            CalendarEvent(
+                key: CalendarEventKey(accountID: id, eventID: CalendarEventID("evt-standup")),
+                subject: "[Cedar] Weekly Engineering Sync",
+                start: d(1), end: d(1.75),
+                location: "Microsoft Teams Meeting",
+                organizerName: "Elena Novak", organizerEmail: "elena@northwind.example",
+                attendees: [
+                    CalendarAttendee(name: "Elena Novak", email: "elena@northwind.example", status: .organizer, isOrganizer: true),
+                    CalendarAttendee(name: "Mina Patel", email: "mina@northwind.example", status: .accepted),
+                    CalendarAttendee(name: "Tariq Haddad", email: "tariq@northwind.example", status: .accepted),
+                    CalendarAttendee(name: "Mei Chen", email: "mei@northwind.example", status: .tentative),
+                ],
+                bodyPreview: "Review Q4 launch checklist, macOS memory footprint numbers, and release sign-off.",
+                onlineMeetingURL: URL(string: "https://teams.microsoft.com/l/meetup-join/demo-q4-launch-sync"),
+                responseStatus: .accepted
+            ),
+            CalendarEvent(
+                key: CalendarEventKey(accountID: id, eventID: CalendarEventID("evt-1on1")),
+                subject: "1:1 Elena & Mina",
+                start: d(4), end: d(4.5),
+                location: "Studio Room B",
+                organizerName: "Mina Patel", organizerEmail: "mina@northwind.example",
+                attendees: [
+                    CalendarAttendee(name: "Mina Patel", email: "mina@northwind.example", status: .organizer, isOrganizer: true),
+                    CalendarAttendee(name: "Elena Novak", email: "elena@northwind.example", status: .accepted),
+                ],
+                bodyPreview: "Roadmap priorities, Q1 staffing, and benchmark targets.",
+                responseStatus: .organizer
+            ),
+            CalendarEvent(
+                key: CalendarEventKey(accountID: id, eventID: CalendarEventID("evt-design")),
+                subject: "Design Systems & Fluent Polish",
+                start: d(26), end: d(27),
+                location: "Microsoft Teams Meeting",
+                organizerName: "Mei Chen", organizerEmail: "mei@northwind.example",
+                attendees: [
+                    CalendarAttendee(name: "Mei Chen", email: "mei@northwind.example", status: .organizer, isOrganizer: true),
+                    CalendarAttendee(name: "Mina Patel", email: "mina@northwind.example", status: .none),
+                ],
+                bodyPreview: "Walk through sidebar density, dark mode contrast, and calendar grid spacing.",
+                onlineMeetingURL: URL(string: "https://teams.microsoft.com/l/meetup-join/demo-design-polish"),
+                responseStatus: .none
+            ),
+            CalendarEvent(
+                key: CalendarEventKey(accountID: id, eventID: CalendarEventID("evt-retro")),
+                subject: "Architecture Retro",
+                start: d(50), end: d(51),
+                location: "Microsoft Teams Meeting",
+                organizerName: "Tariq Haddad", organizerEmail: "tariq@northwind.example",
+                attendees: [
+                    CalendarAttendee(name: "Tariq Haddad", email: "tariq@northwind.example", status: .organizer, isOrganizer: true),
+                    CalendarAttendee(name: "Mina Patel", email: "mina@northwind.example", status: .tentative),
+                ],
+                bodyPreview: "Post-release lessons learned and cache retention review.",
+                onlineMeetingURL: URL(string: "https://teams.microsoft.com/l/meetup-join/demo-arch-retro"),
+                responseStatus: .tentative
+            ),
+        ]
+    }
+
+    private static func makeHarborCalendar(profile: AccountProfile) -> [CalendarEvent] {
+        let id = profile.id
+        let d = { (hours: Double) in baseDate.addingTimeInterval(hours * 3600) }
+        return [
+            CalendarEvent(
+                key: CalendarEventKey(accountID: id, eventID: CalendarEventID("evt-standup")),
+                subject: "[Harbor] Dock Telemetry Standup",
+                start: d(2), end: d(2.5),
+                location: "Microsoft Teams Meeting",
+                organizerName: "Sara Al-Mansoor", organizerEmail: "sara@harborlabs.example",
+                attendees: [
+                    CalendarAttendee(name: "Sara Al-Mansoor", email: "sara@harborlabs.example", status: .organizer, isOrganizer: true),
+                    CalendarAttendee(name: "Jonas Lind", email: "jonas@harborlabs.example", status: .accepted),
+                    CalendarAttendee(name: "Lukas Weber", email: "lukas@harborlabs.example", status: .accepted),
+                ],
+                bodyPreview: "Sensor bay 3 calibration check and dock shift handoff.",
+                onlineMeetingURL: URL(string: "https://teams.microsoft.com/l/meetup-join/demo-harbor-standup"),
+                responseStatus: .accepted
+            ),
+            CalendarEvent(
+                key: CalendarEventKey(accountID: id, eventID: CalendarEventID("evt-roster")),
+                subject: "On-Call Shift Roster Review",
+                start: d(28), end: d(29),
+                location: "Harbor Ops Deck",
+                organizerName: "Lukas Weber", organizerEmail: "lukas@harborlabs.example",
+                attendees: [
+                    CalendarAttendee(name: "Lukas Weber", email: "lukas@harborlabs.example", status: .organizer, isOrganizer: true),
+                    CalendarAttendee(name: "Jonas Lind", email: "jonas@harborlabs.example", status: .none),
+                ],
+                bodyPreview: "Confirm holiday coverage and staging bucket retention alerts.",
+                responseStatus: .none
+            ),
+        ]
+    }
+
+    private static func makeCedarMail(profile: AccountProfile) -> [MailMessage] {
+        let id = profile.id
+        let mina = MailAddress(name: profile.userDisplayName, address: "mina@northwind.example")
+        let elena = MailAddress(name: "Elena Novak", address: "elena@northwind.example")
+        let finance = MailAddress(name: "Northwind Finance", address: "finance@northwind.example")
+        let security = MailAddress(name: "Security Team", address: "secops@northwind.example")
+        let mei = MailAddress(name: "Mei Chen", address: "mei@northwind.example")
+        let m = { (minutes: Double) in baseDate.addingTimeInterval(minutes * 60) }
+
+        return [
+            MailMessage(
+                key: MailMessageKey(accountID: id, messageID: MailMessageID("mail-1")),
+                folderID: .inbox,
+                subject: "[Cedar] Q4 Release Sign-Off & Benchmark Summary",
+                from: elena,
+                to: [mina],
+                cc: [mei],
+                receivedAt: m(-25),
+                bodyPreview: "Hi Mina, the release candidate passed all 41 isolation tests and stayed at 53 MB physical footprint...",
+                bodyText: "Hi Mina,\n\nThe release candidate passed all isolation tests and stayed at 53 MB physical footprint with both workspaces loaded.\n\nPlease reply with your sign-off before 14:00 so we can tag the build.\n\nBest,\nElena",
+                isRead: false,
+                isFlagged: true,
+                hasAttachments: true,
+                importance: .high
+            ),
+            MailMessage(
+                key: MailMessageKey(accountID: id, messageID: MailMessageID("mail-2")),
+                folderID: .inbox,
+                subject: "Invoice #NW-2026-412 — Cloud Build Runners",
+                from: finance,
+                to: [mina],
+                receivedAt: m(-140),
+                bodyPreview: "Monthly invoice for macOS CI runners is ready for approval in the finance portal.",
+                bodyText: "Hello Mina,\n\nInvoice #NW-2026-412 for December macOS build runners ($420.00) is ready for your approval.\n\nNo action is needed if the cost center remains Engineering-Core.\n\nRegards,\nNorthwind Finance",
+                isRead: false,
+                isFlagged: false,
+                hasAttachments: true,
+                importance: .normal
+            ),
+            MailMessage(
+                key: MailMessageKey(accountID: id, messageID: MailMessageID("mail-3")),
+                folderID: .inbox,
+                subject: "Entra App Registration Review — PKCE Redirect Confirmed",
+                from: security,
+                to: [mina],
+                cc: [elena],
+                receivedAt: m(-320),
+                bodyPreview: "We verified the public desktop client uses PKCE with no client secret and minimal Graph scopes.",
+                bodyText: "Hi Mina,\n\nWe completed the review of the internal Entra desktop app registration:\n- Public client with PKCE (S256), zero client secret\n- Custom redirect URI teamslite://auth/callback\n- Keychain-only token storage\n\nApproved for internal pilot.\n\nSecurity Team",
+                isRead: true,
+                isFlagged: false,
+                hasAttachments: false,
+                importance: .normal
+            ),
+            MailMessage(
+                key: MailMessageKey(accountID: id, messageID: MailMessageID("mail-4")),
+                folderID: .sent,
+                subject: "Re: Sidebar typography & dark mode tokens",
+                from: mina,
+                to: [mei],
+                receivedAt: m(-210),
+                bodyPreview: "Looks crisp in both light and dark appearance — let's ship it with the Teams rail.",
+                bodyText: "Hi Mei,\n\nLooks crisp in both light and dark appearance — let's ship it with the Teams rail.\n\nThanks,\nMina",
+                isRead: true,
+                isFlagged: false,
+                hasAttachments: false,
+                importance: .normal
+            ),
+            MailMessage(
+                key: MailMessageKey(accountID: id, messageID: MailMessageID("mail-5")),
+                folderID: .archive,
+                subject: "Q3 Engineering Offsite Notes",
+                from: elena,
+                to: [mina, mei],
+                receivedAt: m(-4320),
+                bodyPreview: "Archived summary of Q3 retrospective action items.",
+                bodyText: "Archived summary of Q3 retrospective action items. All tasks completed.",
+                isRead: true,
+                isFlagged: false,
+                hasAttachments: false,
+                importance: .low
+            ),
+        ]
+    }
+
+    private static func makeHarborMail(profile: AccountProfile) -> [MailMessage] {
+        let id = profile.id
+        let jonas = MailAddress(name: profile.userDisplayName, address: "jonas@harborlabs.example")
+        let sara = MailAddress(name: "Sara Al-Mansoor", address: "sara@harborlabs.example")
+        let lukas = MailAddress(name: "Lukas Weber", address: "lukas@harborlabs.example")
+        let m = { (minutes: Double) in baseDate.addingTimeInterval(minutes * 60) }
+
+        return [
+            MailMessage(
+                key: MailMessageKey(accountID: id, messageID: MailMessageID("mail-1")),
+                folderID: .inbox,
+                subject: "[Harbor] Sensor Bay 3 Calibration Report",
+                from: sara,
+                to: [jonas],
+                cc: [lukas],
+                receivedAt: m(-35),
+                bodyPreview: "Jonas, all checksums on the staging archive matched and sensor bay 3 is nominal.",
+                bodyText: "Hi Jonas,\n\nAll checksums on the staging archive matched and sensor bay 3 is reporting nominal values.\n\nCan you confirm the shift rotation for next Tuesday?\n\nBest,\nSara",
+                isRead: false,
+                isFlagged: true,
+                hasAttachments: true,
+                importance: .high
+            ),
+            MailMessage(
+                key: MailMessageKey(accountID: id, messageID: MailMessageID("mail-2")),
+                folderID: .inbox,
+                subject: "Harbor Labs Holiday Schedule",
+                from: lukas,
+                to: [jonas, sara],
+                receivedAt: m(-260),
+                bodyPreview: "Updated holiday coverage roster for Harbor operations.",
+                bodyText: "Team,\n\nHere is the updated holiday coverage roster for Harbor operations. Let me know if you need any swaps.\n\nLukas",
+                isRead: true,
+                isFlagged: false,
+                hasAttachments: false,
+                importance: .normal
+            ),
+            MailMessage(
+                key: MailMessageKey(accountID: id, messageID: MailMessageID("mail-3")),
+                folderID: .sent,
+                subject: "Telemetry archive sync complete",
+                from: jonas,
+                to: [sara],
+                receivedAt: m(-90),
+                bodyPreview: "Staging bucket sync finished cleanly with zero retries.",
+                bodyText: "Hi Sara,\n\nStaging bucket sync finished cleanly with zero retries.\n\nJonas",
+                isRead: true,
+                isFlagged: false,
+                hasAttachments: false,
+                importance: .normal
+            ),
+        ]
     }
 
     private static func msg(

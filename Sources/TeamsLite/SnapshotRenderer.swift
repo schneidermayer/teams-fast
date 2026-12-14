@@ -5,7 +5,7 @@ import TeamsLiteCore
 
 @MainActor
 enum SnapshotRenderer {
-    static func render(to outputPath: String) -> Bool {
+    static func render(to outputPath: String, section: WorkspaceSection = .chat) -> Bool {
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
 
@@ -18,10 +18,12 @@ enum SnapshotRenderer {
                     for: ChatID("dm-elena")
                 )
                 cedar.selectConversation(ChatID("general"))
+                cedar.activeSection = section
             }
-            await coordinator.injectDemoMessageIntoOtherAccount()
-            // Allow the AsyncStream event to be consumed on MainActor.
-            try? await Task.sleep(for: .milliseconds(80))
+            if section == .chat || section == .activity {
+                await coordinator.injectDemoMessageIntoOtherAccount()
+                try? await Task.sleep(for: .milliseconds(80))
+            }
         }
 
         let size = NSSize(width: 1220, height: 780)

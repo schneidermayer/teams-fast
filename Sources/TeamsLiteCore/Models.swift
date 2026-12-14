@@ -1,5 +1,23 @@
 import Foundation
 
+public enum WorkspaceSection: String, CaseIterable, Sendable, Identifiable {
+    case activity
+    case chat
+    case calendar
+    case mail
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .activity: return "Activity"
+        case .chat: return "Chat"
+        case .calendar: return "Calendar"
+        case .mail: return "Mail"
+        }
+    }
+}
+
 public enum AccountBadgeTone: String, Hashable, Sendable, Codable {
     case pine
     case cobalt

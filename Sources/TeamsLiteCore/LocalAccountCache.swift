@@ -29,6 +29,9 @@ public struct CachedWorkspaceSnapshot: Equatable, Sendable, Codable {
     public let conversations: [Conversation]
     public let messagesByChat: [ChatID: [ChatMessage]]
     public let draftsByChat: [ChatID: DraftState]
+    public let calendarEvents: [CalendarEvent]
+    public let mailFolders: [MailFolder]
+    public let mailByFolder: [MailFolderID: [MailMessage]]
 
     public init(
         schemaVersion: Int = currentSchemaVersion,
@@ -37,7 +40,10 @@ public struct CachedWorkspaceSnapshot: Equatable, Sendable, Codable {
         savedAt: Date,
         conversations: [Conversation],
         messagesByChat: [ChatID: [ChatMessage]],
-        draftsByChat: [ChatID: DraftState]
+        draftsByChat: [ChatID: DraftState],
+        calendarEvents: [CalendarEvent] = [],
+        mailFolders: [MailFolder] = [],
+        mailByFolder: [MailFolderID: [MailMessage]] = [:]
     ) {
         self.schemaVersion = schemaVersion
         self.accountID = accountID
@@ -46,6 +52,23 @@ public struct CachedWorkspaceSnapshot: Equatable, Sendable, Codable {
         self.conversations = conversations
         self.messagesByChat = messagesByChat
         self.draftsByChat = draftsByChat
+        self.calendarEvents = calendarEvents
+        self.mailFolders = mailFolders
+        self.mailByFolder = mailByFolder
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try c.decode(Int.self, forKey: .schemaVersion)
+        accountID = try c.decode(AccountID.self, forKey: .accountID)
+        sessionGeneration = try c.decode(SessionGeneration.self, forKey: .sessionGeneration)
+        savedAt = try c.decode(Date.self, forKey: .savedAt)
+        conversations = try c.decode([Conversation].self, forKey: .conversations)
+        messagesByChat = try c.decode([ChatID: [ChatMessage]].self, forKey: .messagesByChat)
+        draftsByChat = try c.decode([ChatID: DraftState].self, forKey: .draftsByChat)
+        calendarEvents = try c.decodeIfPresent([CalendarEvent].self, forKey: .calendarEvents) ?? []
+        mailFolders = try c.decodeIfPresent([MailFolder].self, forKey: .mailFolders) ?? []
+        mailByFolder = try c.decodeIfPresent([MailFolderID: [MailMessage]].self, forKey: .mailByFolder) ?? [:]
     }
 }
 
@@ -138,6 +161,12 @@ public final class FileAccountCacheStore: AccountCacheStore, Sendable {
         }
 
         let scopedConversations = snapshot.conversations.filter { $0.key.accountID == snapshot.accountID }
+        let scopedEvents = snapshot.calendarEvents.filter { $0.key.accountID == snapshot.accountID }
+        let scopedFolders = snapshot.mailFolders.filter { $0.accountID == snapshot.accountID }
+        var scopedMail: [MailFolderID: [MailMessage]] = [:]
+        for (folderID, items) in snapshot.mailByFolder {
+            scopedMail[folderID] = items.filter { $0.key.accountID == snapshot.accountID }
+        }
         return CachedWorkspaceSnapshot(
             schemaVersion: CachedWorkspaceSnapshot.currentSchemaVersion,
             accountID: snapshot.accountID,
@@ -145,7 +174,10 @@ public final class FileAccountCacheStore: AccountCacheStore, Sendable {
             savedAt: snapshot.savedAt,
             conversations: scopedConversations,
             messagesByChat: prunedMessages,
-            draftsByChat: snapshot.draftsByChat
+            draftsByChat: snapshot.draftsByChat,
+            calendarEvents: scopedEvents,
+            mailFolders: scopedFolders,
+            mailByFolder: scopedMail
         )
     }
 }

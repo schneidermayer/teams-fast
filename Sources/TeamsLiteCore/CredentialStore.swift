@@ -56,7 +56,6 @@ public protocol CredentialStore: Sendable {
     func save(_ credentials: StoredAccountCredentials) throws
     func load(for accountID: AccountID) throws -> StoredAccountCredentials?
     func delete(for accountID: AccountID) throws
-    func listAccountIDs() throws -> [AccountID]
 }
 
 public final class KeychainCredentialStore: CredentialStore, Sendable {
@@ -134,27 +133,6 @@ public final class KeychainCredentialStore: CredentialStore, Sendable {
             throw CredentialStoreError.keychainFailure(status)
         }
     }
-
-    public func listAccountIDs() throws -> [AccountID] {
-        var query = query()
-        query[kSecReturnAttributes as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitAll
-
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        if status == errSecItemNotFound {
-            return []
-        }
-        guard status == errSecSuccess else {
-            throw CredentialStoreError.keychainFailure(status)
-        }
-        guard let items = result as? [[String: Any]] else {
-            return []
-        }
-        return items.compactMap { dict in
-            (dict[kSecAttrAccount as String] as? String).map(AccountID.init)
-        }
-    }
 }
 
 public final class InMemoryCredentialStore: CredentialStore, Sendable {
@@ -177,12 +155,6 @@ public final class InMemoryCredentialStore: CredentialStore, Sendable {
     public func delete(for accountID: AccountID) throws {
         _ = storage.withLock { map in
             map.removeValue(forKey: accountID)
-        }
-    }
-
-    public func listAccountIDs() throws -> [AccountID] {
-        storage.withLock { map in
-            Array(map.keys)
         }
     }
 }

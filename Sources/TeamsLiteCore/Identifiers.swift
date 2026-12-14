@@ -1,67 +1,64 @@
 import Foundation
 
-public struct AccountID: Hashable, Sendable, Codable, CustomStringConvertible {
-    public let rawValue: String
-
-    public init(_ rawValue: String) {
-        self.rawValue = rawValue
-    }
-
-    public static func generate() -> AccountID {
-        AccountID("acct-\(UUID().uuidString.lowercased())")
-    }
-
-    public var description: String { rawValue }
+public protocol StringIdentifier: Hashable, Sendable, Codable, CustomStringConvertible {
+    var rawValue: String { get }
+    init(_ rawValue: String)
 }
 
-public struct TenantID: Hashable, Sendable, Codable, CustomStringConvertible {
-    public let rawValue: String
-
-    public init(_ rawValue: String) {
-        self.rawValue = rawValue
-    }
-
-    public var description: String { rawValue }
+public extension StringIdentifier {
+    var description: String { rawValue }
 }
 
-public struct UserID: Hashable, Sendable, Codable, CustomStringConvertible {
+public struct AccountID: StringIdentifier {
     public let rawValue: String
-
-    public init(_ rawValue: String) {
-        self.rawValue = rawValue
-    }
-
-    public var description: String { rawValue }
+    public init(_ rawValue: String) { self.rawValue = rawValue }
+    public static func generate() -> AccountID { AccountID("acct-\(UUID().uuidString.lowercased())") }
 }
 
-public struct ChatID: Hashable, Sendable, Codable, CustomStringConvertible {
+public struct TenantID: StringIdentifier {
     public let rawValue: String
-
-    public init(_ rawValue: String) {
-        self.rawValue = rawValue
-    }
-
-    public var description: String { rawValue }
+    public init(_ rawValue: String) { self.rawValue = rawValue }
 }
 
-public struct MessageID: Hashable, Sendable, Codable, CustomStringConvertible {
+public struct UserID: StringIdentifier {
     public let rawValue: String
-
-    public init(_ rawValue: String) {
-        self.rawValue = rawValue
-    }
-
-    public var description: String { rawValue }
+    public init(_ rawValue: String) { self.rawValue = rawValue }
 }
 
-public struct EventID: Hashable, Sendable, Codable, CustomStringConvertible {
+public struct ChatID: StringIdentifier {
     public let rawValue: String
+    public init(_ rawValue: String) { self.rawValue = rawValue }
+}
 
-    public init(_ rawValue: String) {
-        self.rawValue = rawValue
-    }
+public struct MessageID: StringIdentifier {
+    public let rawValue: String
+    public init(_ rawValue: String) { self.rawValue = rawValue }
+}
 
-    public var description: String { rawValue }
+public struct EventID: StringIdentifier {
+    public let rawValue: String
+    public init(_ rawValue: String) { self.rawValue = rawValue }
+}
+
+public struct CalendarEventID: StringIdentifier {
+    public let rawValue: String
+    public init(_ rawValue: String) { self.rawValue = rawValue }
+}
+
+public struct MailFolderID: StringIdentifier {
+    public let rawValue: String
+    public init(_ rawValue: String) { self.rawValue = rawValue }
+
+    public static let inbox = MailFolderID("inbox")
+    public static let sent = MailFolderID("sent")
+    public static let drafts = MailFolderID("drafts")
+    public static let archive = MailFolderID("archive")
+    public static let trash = MailFolderID("trash")
+}
+
+public struct MailMessageID: StringIdentifier {
+    public let rawValue: String
+    public init(_ rawValue: String) { self.rawValue = rawValue }
 }
 
 public struct SessionGeneration: Hashable, Sendable, Codable, Comparable, CustomStringConvertible {
@@ -105,6 +102,26 @@ public struct MessageKey: Hashable, Sendable, Codable {
 
     public var conversationKey: ConversationKey {
         ConversationKey(accountID: accountID, chatID: chatID)
+    }
+}
+
+public struct CalendarEventKey: Hashable, Sendable, Codable {
+    public let accountID: AccountID
+    public let eventID: CalendarEventID
+
+    public init(accountID: AccountID, eventID: CalendarEventID) {
+        self.accountID = accountID
+        self.eventID = eventID
+    }
+}
+
+public struct MailMessageKey: Hashable, Sendable, Codable {
+    public let accountID: AccountID
+    public let messageID: MailMessageID
+
+    public init(accountID: AccountID, messageID: MailMessageID) {
+        self.accountID = accountID
+        self.messageID = messageID
     }
 }
 

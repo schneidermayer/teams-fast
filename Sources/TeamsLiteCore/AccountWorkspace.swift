@@ -13,19 +13,40 @@ public final class AccountWorkspace: Identifiable {
     public private(set) var conversations: [Conversation] = []
     public private(set) var messagesByChat: [ChatID: [ChatMessage]] = [:]
     public var selectedChatID: ChatID?
-    public var selectedThreadRootIDByChat: [ChatID: MessageID] = [:]
+    public var selectedThreadRootIDByChat: [ChatID: MessageID] {
+        draftsByChat.compactMapValues(\.replyingToMessageID)
+    }
+    public var activeSection: WorkspaceSection = .chat
     public var draftsByChat: [ChatID: DraftState] = [:]
     public var scrollAnchorsByChat: [ChatID: ScrollAnchor] = [:]
     public private(set) var unseenBelowCountByChat: [ChatID: Int] = [:]
     public private(set) var hasMoreMessagesByChat: [ChatID: Bool] = [:]
     public private(set) var isLoadingOlderByChat: [ChatID: Bool] = [:]
     public private(set) var pendingSends: [PendingSend] = []
-    public private(set) var lastErrorMessage: String?
+    public internal(set) var lastErrorMessage: String?
     public private(set) var isLoaded: Bool = false
     public private(set) var isSignedOut: Bool = false
     public private(set) var timelineRevision: UInt64 = 0
 
-    @ObservationIgnored private let service: any ChatService
+    // Calendar state
+    public internal(set) var calendarEvents: [CalendarEvent] = []
+    public var selectedCalendarEventID: CalendarEventID?
+    public var calendarViewMode: CalendarViewMode = .week
+    public var calendarFocusDate: Date = DemoFixtures.baseDate
+    public internal(set) var isLoadingCalendar: Bool = false
+    public internal(set) var calendarLoaded: Bool = false
+
+    // Mail state
+    public internal(set) var mailFolders: [MailFolder] = []
+    public var selectedMailFolderID: MailFolderID = .inbox
+    public internal(set) var mailByFolder: [MailFolderID: [MailMessage]] = [:]
+    public var selectedMailID: MailMessageID?
+    public var mailFilter: MailFilter = .all
+    public var mailSearchQuery: String = ""
+    public internal(set) var isLoadingMail: Bool = false
+    public internal(set) var mailLoaded: Bool = false
+
+    @ObservationIgnored let service: any ChatService
     @ObservationIgnored private let cacheStore: (any AccountCacheStore)?
     @ObservationIgnored private let isConversationFocused: @MainActor (ConversationKey) -> Bool
     @ObservationIgnored private let onAlert: @MainActor (InAppAlert) -> Void
@@ -35,7 +56,7 @@ public final class AccountWorkspace: Identifiable {
     @ObservationIgnored private var seenEventIDsByChat: [ChatID: Set<EventID>] = [:]
     @ObservationIgnored private var seenMessageIDsByChat: [ChatID: Set<MessageID>] = [:]
     @ObservationIgnored private var eventStreamTask: Task<Void, Never>?
-    @ObservationIgnored private var activeTasks: [UUID: Task<Bool, Never>] = [:]
+    @ObservationIgnored var activeTasks: [UUID: Task<Bool, Never>] = [:]
 
     public init(
         profile: AccountProfile,
@@ -51,13 +72,17 @@ public final class AccountWorkspace: Identifiable {
         self.cacheStore = cacheStore
         self.isConversationFocused = isConversationFocused
         self.onAlert = onAlert
+        if !(service is DemoChatService) {
+            self.calendarFocusDate = Date()
+        }
     }
 
     // MARK: - Computed Helpers
 
-    public var isReadOnly: Bool {
-        service.isReadOnly
-    }
+    public var isReadOnly: Bool { service.isReadOnly }
+    public var supportsCalendar: Bool { service.supportsCalendar }
+    public var supportsMail: Bool { service.supportsMail }
+    var isDemoService: Bool { service is DemoChatService }
 
     public func hasMoreMessages(for chatID: ChatID) -> Bool {
         hasMoreMessagesByChat[chatID] ?? false
@@ -80,10 +105,6 @@ public final class AccountWorkspace: Identifiable {
         ConversationKind.allCases.flatMap { conversations(of: $0) }
     }
 
-    public var unreadConversationIDs: [ChatID] {
-        orderedConversations.compactMap { $0.unreadCount > 0 ? $0.chatID : nil }
-    }
-
     public func conversation(for chatID: ChatID) -> Conversation? {
         conversationIndexByChatID[chatID].map { conversations[$0] }
     }
@@ -94,10 +115,6 @@ public final class AccountWorkspace: Identifiable {
 
     public func messages(for chatID: ChatID) -> [ChatMessage] {
         messagesByChat[chatID] ?? []
-    }
-
-    public func topLevelMessages(for chatID: ChatID) -> [ChatMessage] {
-        messages(for: chatID).filter { $0.parentMessageID == nil }
     }
 
     public func threadReplies(for chatID: ChatID, rootMessageID: MessageID) -> [ChatMessage] {
@@ -168,7 +185,6 @@ public final class AccountWorkspace: Identifiable {
     }
 
     public func setReplyingTo(_ messageID: MessageID?, for chatID: ChatID) {
-        selectedThreadRootIDByChat[chatID] = messageID
         draftsByChat[chatID, default: DraftState()].replyingToMessageID = messageID
         persistCacheIfConfigured()
     }
@@ -315,6 +331,12 @@ public final class AccountWorkspace: Identifiable {
             isLoaded = true
             lastErrorMessage = nil
             markFocusedConversationReadIfVisible()
+            if supportsCalendar {
+                await loadCalendar(around: calendarFocusDate)
+            }
+            if supportsMail {
+                await loadMail()
+            }
             persistCacheIfConfigured()
         } catch {
             handleLoadError(error, generation: targetGeneration)
@@ -360,6 +382,10 @@ public final class AccountWorkspace: Identifiable {
             )
             await fetchMessages(for: destination)
         }
+        if !isSignedOut, connectionState.isConnected {
+            if supportsCalendar { await loadCalendar(around: calendarFocusDate) }
+            if supportsMail { await loadMail() }
+        }
     }
 
     public func selectConversation(_ chatID: ChatID, threadRootMessageID: MessageID? = nil) {
@@ -367,7 +393,6 @@ public final class AccountWorkspace: Identifiable {
         guard conversationIndexByChatID[chatID] != nil else { return }
         selectedChatID = chatID
         if let threadRootMessageID {
-            selectedThreadRootIDByChat[chatID] = threadRootMessageID
             draftsByChat[chatID, default: DraftState()].replyingToMessageID = threadRootMessageID
         }
 
@@ -429,7 +454,6 @@ public final class AccountWorkspace: Identifiable {
         let command = SendReplyCommand(destination: destination, body: currentDraft.text)
 
         draftsByChat[chatID] = DraftState()
-        selectedThreadRootIDByChat[chatID] = nil
         lastErrorMessage = nil
 
         pendingSends.append(PendingSend(id: command.id, destination: destination, body: command.body))
@@ -464,7 +488,6 @@ public final class AccountWorkspace: Identifiable {
 
                 if self.draft(for: chatID).isEmpty {
                     self.draftsByChat[chatID] = currentDraft
-                    self.selectedThreadRootIDByChat[chatID] = currentDraft.replyingToMessageID
                 }
                 self.persistCacheIfConfigured()
                 return false
@@ -589,7 +612,6 @@ public final class AccountWorkspace: Identifiable {
         messagesByChat.removeAll()
         timelineCacheByChat.removeAll()
         selectedChatID = nil
-        selectedThreadRootIDByChat.removeAll()
         draftsByChat.removeAll()
         scrollAnchorsByChat.removeAll()
         unseenBelowCountByChat.removeAll()
@@ -598,6 +620,14 @@ public final class AccountWorkspace: Identifiable {
         pendingSends.removeAll()
         seenEventIDsByChat.removeAll()
         seenMessageIDsByChat.removeAll()
+        calendarEvents.removeAll()
+        selectedCalendarEventID = nil
+        calendarLoaded = false
+        mailFolders.removeAll()
+        mailByFolder.removeAll()
+        selectedMailID = nil
+        mailSearchQuery = ""
+        mailLoaded = false
         lastErrorMessage = nil
         isLoaded = false
         timelineRevision &+= 1
@@ -688,7 +718,7 @@ public final class AccountWorkspace: Identifiable {
         }
     }
 
-    private func handleLoadError(_ error: Error, generation: SessionGeneration) {
+    func handleLoadError(_ error: Error, generation: SessionGeneration) {
         guard !(error is CancellationError), !isSignedOut, generation == sessionGeneration else { return }
         let message = error.localizedDescription
         lastErrorMessage = message
@@ -794,9 +824,20 @@ public final class AccountWorkspace: Identifiable {
         if selectedChatID == nil {
             selectedChatID = snapshot.conversations.first?.chatID
         }
+        if calendarEvents.isEmpty && !snapshot.calendarEvents.isEmpty {
+            calendarEvents = snapshot.calendarEvents
+            selectedCalendarEventID = selectedCalendarEventID ?? calendarEvents.first?.eventID
+            calendarLoaded = true
+        }
+        if mailFolders.isEmpty && !snapshot.mailFolders.isEmpty {
+            mailFolders = snapshot.mailFolders
+            mailByFolder = snapshot.mailByFolder
+            selectedMailID = selectedMailID ?? mailByFolder[selectedMailFolderID]?.first?.messageID
+            mailLoaded = true
+        }
     }
 
-    private func persistCacheIfConfigured() {
+    func persistCacheIfConfigured() {
         guard let cacheStore, !isSignedOut else { return }
         let snapshot = CachedWorkspaceSnapshot(
             accountID: accountID,
@@ -804,7 +845,10 @@ public final class AccountWorkspace: Identifiable {
             savedAt: Date(),
             conversations: conversations,
             messagesByChat: messagesByChat,
-            draftsByChat: draftsByChat
+            draftsByChat: draftsByChat,
+            calendarEvents: calendarEvents,
+            mailFolders: mailFolders,
+            mailByFolder: mailByFolder
         )
         try? cacheStore.save(snapshot)
     }

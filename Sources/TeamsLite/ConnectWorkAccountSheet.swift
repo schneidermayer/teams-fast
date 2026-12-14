@@ -18,6 +18,8 @@ struct ConnectWorkAccountSheet: View {
     @State private var tenantID: String = "organizations"
     @State private var clientID: String = ""
     @State private var accessToken: String = ""
+    @State private var includeCalendar: Bool = true
+    @State private var includeMail: Bool = true
     @State private var allowSend: Bool = false
     @State private var isAuthenticating: Bool = false
     @State private var errorMessage: String?
@@ -52,7 +54,9 @@ struct ConnectWorkAccountSheet: View {
                 if authMode == .manualToken {
                     SecureField("Delegated Graph Access Token", text: $accessToken)
                 }
-                Toggle("Enable sending messages (ChatMessage.Send)", isOn: $allowSend)
+                Toggle("Include Calendar (Calendars.Read / ReadWrite)", isOn: $includeCalendar)
+                Toggle("Include Company Mail (Mail.Read / ReadWrite + Mail.Send)", isOn: $includeMail)
+                Toggle("Enable sending & edits (Chat, Calendar, Mail)", isOn: $allowSend)
             }
             .formStyle(.grouped)
 
@@ -108,9 +112,11 @@ struct ConnectWorkAccountSheet: View {
         let tenant = tenantID.trimmingCharacters(in: .whitespacesAndNewlines)
         let client = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
         let oauth = EntraOAuthClient()
-        let scopes = authMode == .pkce
-            ? EntraOAuthConfiguration.scopes(allowSend: allowSend)
-            : (allowSend ? ["Chat.Read", "ChatMessage.Send"] : ["Chat.Read"])
+        let scopes = EntraOAuthConfiguration.scopes(
+            allowSend: allowSend,
+            includeCalendar: includeCalendar,
+            includeMail: includeMail
+        )
         let graphConfig = GraphClientConfiguration(clientID: client, tenantID: tenant, scopes: scopes, allowSend: allowSend)
 
         do {

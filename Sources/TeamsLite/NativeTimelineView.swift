@@ -27,14 +27,14 @@ struct NativeTimelineView: NSViewRepresentable {
         scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = true
-        scrollView.backgroundColor = .textBackgroundColor
+        scrollView.backgroundColor = TeamsPalette.canvasNS
         scrollView.borderType = .noBorder
         scrollView.contentView.postsBoundsChangedNotifications = true
 
         let tableView = NSTableView()
         tableView.headerView = nil
-        tableView.backgroundColor = .textBackgroundColor
-        tableView.intercellSpacing = NSSize(width: 0, height: 4)
+        tableView.backgroundColor = TeamsPalette.canvasNS
+        tableView.intercellSpacing = NSSize(width: 0, height: 6)
         tableView.selectionHighlightStyle = .none
         tableView.rowSizeStyle = .custom
         tableView.usesAutomaticRowHeights = false
@@ -337,11 +337,12 @@ private final class TimelineRowCellView: NSTableCellView {
     private var reactionButtons: [NSButton] = []
 
     private var isReplyRow: Bool = false
+    private var isChannelConversation: Bool = false
     private var isReplyingHere: Bool = false
     private var isSearchHighlighted: Bool = false
     private var isFromCurrentUser: Bool = false
     private var avatarInitials: String = ""
-    private var toneColor: NSColor = .controlAccentColor
+    private var toneColor: NSColor = TeamsPalette.brandNS
     private var currentMessageID: MessageID?
     private var currentMeetingURL: URL?
     private var currentReactions: [MessageReaction] = []
@@ -407,10 +408,11 @@ private final class TimelineRowCellView: NSTableCellView {
         let message = row.message
         let profile = view.workspace.profile
         isReplyRow = row.isReply
+        isChannelConversation = view.conversation.kind == .channel
         isReplyingHere = !isReplyRow && view.activeReplyRootID == message.messageID
         isSearchHighlighted = view.highlightedMessageKey == message.key
         self.isFromCurrentUser = message.isFromCurrentUser
-        toneColor = profile.badgeTone.nsColor
+        toneColor = TeamsPalette.brandNS
         currentMessageID = message.messageID
         currentMeetingURL = row.meetingURL
         currentReactions = message.reactions
@@ -418,12 +420,7 @@ private final class TimelineRowCellView: NSTableCellView {
         onToggleReaction = view.onToggleReaction
         onOpenMeeting = view.onOpenMeetingURL
 
-        self.avatarInitials = message.senderName
-            .split(separator: " ")
-            .prefix(2)
-            .compactMap(\.first)
-            .map(String.init)
-            .joined()
+        self.avatarInitials = initials(for: message.senderName)
 
         senderLabel.stringValue = message.senderName
         senderLabel.font = NSFont.systemFont(ofSize: isReplyRow ? 12 : 13, weight: .semibold)
@@ -445,7 +442,9 @@ private final class TimelineRowCellView: NSTableCellView {
 
         meetingButton.isHidden = currentMeetingURL == nil
         if currentMeetingURL != nil {
-            meetingButton.title = "Open meeting in browser · \(profile.displayName)"
+            meetingButton.title = "Join meeting · \(profile.displayName)"
+            meetingButton.bezelColor = TeamsPalette.brandNS
+            meetingButton.contentTintColor = .white
         }
         configureReactionButtons(reactions: message.reactions, currentUserID: profile.userID)
 
@@ -465,7 +464,7 @@ private final class TimelineRowCellView: NSTableCellView {
             width: max(0, width - (isReplyRow ? (outerInsetX * 2 + 36) : (outerInsetX * 2))),
             height: max(0, height - 4)
         )
-        let cardPath = NSBezierPath(roundedRect: cardRect, xRadius: 9, yRadius: 9)
+        let cardPath = NSBezierPath(roundedRect: cardRect, xRadius: 8, yRadius: 8)
         if isSearchHighlighted {
             NSColor.systemYellow.withAlphaComponent(0.18).setFill()
             cardPath.fill()
@@ -473,19 +472,27 @@ private final class TimelineRowCellView: NSTableCellView {
             cardPath.lineWidth = 1
             cardPath.stroke()
         } else if isReplyingHere {
-            toneColor.withAlphaComponent(0.08).setFill()
+            TeamsPalette.brandTintNS.setFill()
             cardPath.fill()
-            toneColor.withAlphaComponent(0.35).setStroke()
-            cardPath.lineWidth = 1
+            TeamsPalette.brandNS.withAlphaComponent(0.55).setStroke()
+            cardPath.lineWidth = 1.2
             cardPath.stroke()
         } else if !isReplyRow {
-            NSColor.labelColor.withAlphaComponent(0.025).setFill()
+            // Classic Teams: outgoing DMs/groups use soft lavender tint; incoming & channel posts use crisp white cards.
+            let fill = (isFromCurrentUser && !isChannelConversation) ? TeamsPalette.brandTintNS : TeamsPalette.cardNS
+            fill.setFill()
+            cardPath.fill()
+            TeamsPalette.cardBorderNS.setStroke()
+            cardPath.lineWidth = 0.8
+            cardPath.stroke()
+        } else {
+            TeamsPalette.cardNS.withAlphaComponent(0.75).setFill()
             cardPath.fill()
         }
 
         if isReplyRow {
-            toneColor.withAlphaComponent(0.35).setFill()
-            NSRect(x: outerInsetX + 34, y: 0, width: 2, height: height).fill()
+            TeamsPalette.brandNS.withAlphaComponent(0.45).setFill()
+            NSRect(x: outerInsetX + 34, y: 0, width: 2.5, height: height).fill()
         }
 
         let leftBase: CGFloat = isReplyRow ? (outerInsetX + 44) : (outerInsetX + 10)

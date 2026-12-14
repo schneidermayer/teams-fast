@@ -72,9 +72,9 @@ struct TimelineView: View {
                                     .font(.caption.weight(.semibold))
                             }
                             .foregroundStyle(.white)
-                            .padding(.horizontal, 11)
+                            .padding(.horizontal, 12)
                             .padding(.vertical, 6)
-                            .background(workspace.profile.badgeTone.color, in: Capsule())
+                            .background(TeamsPalette.brand, in: Capsule())
                             .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
                         }
                         .buttonStyle(.plain)
@@ -95,13 +95,13 @@ struct TimelineView: View {
                 ContentUnavailableView(
                     "Select a Conversation",
                     systemImage: "bubble.left.and.bubble.right",
-                    description: Text("Choose a chat or channel from the sidebar, or press ⌘K to jump.")
+                    description: Text("Choose a chat or channel from the list, or press ⌘K to jump.")
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: .textBackgroundColor))
+        .background(TeamsPalette.canvas)
         .alert(
             "Open Meeting in Browser",
             isPresented: Binding(
@@ -123,24 +123,52 @@ struct TimelineView: View {
     }
 
     private var headerBar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             if let conversation = workspace.selectedConversation {
-                Image(systemName: conversation.kind.symbolName)
-                    .font(.title3)
-                    .foregroundStyle(workspace.profile.badgeTone.color)
+                if conversation.kind == .channel {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(TeamsPalette.brand.opacity(0.14))
+                        .frame(width: 30, height: 30)
+                        .overlay(
+                            Image(systemName: "number")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(TeamsPalette.brand)
+                        )
+                } else {
+                    AvatarBadgeView(
+                        name: conversation.title,
+                        size: 30,
+                        tint: workspace.profile.badgeTone.color,
+                        showPresence: conversation.kind == .direct,
+                        isOnline: workspace.connectionState.isConnected
+                    )
+                }
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text(conversation.iconPairedTitle)
-                        .font(.headline)
+                        .font(.system(size: 15, weight: .bold))
                         .lineLimit(1)
 
                     if let subtitle = conversation.subtitle, !subtitle.isEmpty {
                         Text(subtitle)
-                            .font(.caption)
+                            .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                 }
+
+                // Authentic Teams active tab indicator
+                VStack(spacing: 4) {
+                    Text(conversation.kind == .channel ? "Posts" : "Chat")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(TeamsPalette.brand)
+                    Rectangle()
+                        .fill(TeamsPalette.brand)
+                        .frame(width: 36, height: 2.5)
+                        .clipShape(Capsule())
+                }
+                .padding(.leading, 12)
+                .padding(.top, 8)
             } else {
                 Text(workspace.profile.displayName)
                     .font(.headline)
@@ -148,69 +176,21 @@ struct TimelineView: View {
 
             Spacer()
 
-            Button {
-                coordinator.messageSearchScope = .currentWorkspace
-                coordinator.isMessageSearchPresented = true
-            } label: {
-                Image(systemName: "magnifyingglass")
-                    .font(.callout)
-            }
-            .buttonStyle(.borderless)
-            .help("Search messages (⌘F)")
-            .accessibilityLabel("Search local messages")
-
-            Button {
-                Task { @MainActor in
-                    await workspace.refresh()
-                }
-            } label: {
-                Image(systemName: "arrow.clockwise")
-                    .font(.callout)
-            }
-            .buttonStyle(.borderless)
-            .help("Refresh workspace (⌘R)")
-            .accessibilityLabel("Refresh \(workspace.profile.displayName)")
-
             HStack(spacing: 5) {
                 Circle()
                     .fill(workspace.connectionState.isConnected ? workspace.profile.badgeTone.color : .orange)
                     .frame(width: 7, height: 7)
                 Text("\(workspace.profile.displayName) · \(workspace.profile.tenantName)")
-                    .font(.caption)
-                    .fontWeight(.medium)
+                    .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 9)
             .padding(.vertical, 4)
             .background(Color.primary.opacity(0.05), in: Capsule())
-
-            Menu {
-                Button("Inject Message in Other Account") {
-                    Task { @MainActor in
-                        await coordinator.injectDemoMessageIntoOtherAccount()
-                    }
-                }
-                Button("Fail Next Send Once") {
-                    Task { @MainActor in
-                        await coordinator.failNextSendOnceInSelectedAccount()
-                    }
-                }
-                Button(workspace.connectionState.isConnected ? "Simulate \(workspace.profile.displayName) Offline" : "Reconnect \(workspace.profile.displayName)") {
-                    Task { @MainActor in
-                        await coordinator.toggleAvailability(for: workspace.accountID)
-                    }
-                }
-            } label: {
-                Label("Demo", systemImage: "sparkles")
-                    .font(.caption)
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .accessibilityLabel("Demo actions")
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .frame(height: 50)
+        .background(TeamsPalette.card)
     }
 
     private func loadOlderBar(for chatID: ChatID) -> some View {
@@ -225,21 +205,19 @@ struct TimelineView: View {
                     .foregroundStyle(.secondary)
             } else {
                 Button {
-                    Task { @MainActor in
-                        await workspace.loadOlderMessages(for: chatID)
-                    }
+                    Task { @MainActor in await workspace.loadOlderMessages(for: chatID) }
                 } label: {
                     Label("Load older messages", systemImage: "clock.arrow.circlepath")
                         .font(.caption)
                         .fontWeight(.medium)
                 }
                 .buttonStyle(.borderless)
-                .accessibilityLabel("Load older messages")
+                .foregroundStyle(TeamsPalette.brand)
             }
             Spacer()
         }
         .padding(.vertical, 6)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(TeamsPalette.card)
     }
 
     private func unavailableBanner(reason: String) -> some View {
@@ -248,14 +226,12 @@ struct TimelineView: View {
                 .foregroundStyle(.orange)
             Text(reason)
                 .font(.callout)
-                .foregroundStyle(.primary)
             Spacer()
             Button("Reconnect") {
-                Task { @MainActor in
-                    await coordinator.reconnectAccount(workspace.accountID)
-                }
+                Task { @MainActor in await coordinator.reconnectAccount(workspace.accountID) }
             }
             .buttonStyle(.borderedProminent)
+            .tint(TeamsPalette.brand)
             .controlSize(.small)
         }
         .padding(.horizontal, 16)

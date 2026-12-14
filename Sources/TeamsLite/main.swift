@@ -1,4 +1,5 @@
 import Foundation
+import TeamsLiteCore
 
 private let arguments = CommandLine.arguments.dropFirst()
 
@@ -31,8 +32,10 @@ if session != nil || arguments.contains("--benchmark") {
         BenchmarkRunner.run(idleSeconds: idle)
     }
 } else if arguments.contains("--snapshot") {
-    let outputPath = value(after: "--snapshot") ?? "docs/assets/demo-window.png"
-    exit(SnapshotRenderer.render(to: outputPath) ? 0 : 1)
+    let rawPath = value(after: "--snapshot")
+    let outputPath = (rawPath != nil && !rawPath!.hasPrefix("--")) ? rawPath! : "docs/assets/demo-window.png"
+    let section = value(after: "--section").flatMap { WorkspaceSection(rawValue: $0.lowercased()) } ?? .chat
+    exit(SnapshotRenderer.render(to: outputPath, section: section) ? 0 : 1)
 } else {
     TeamsLiteApp.main()
 }

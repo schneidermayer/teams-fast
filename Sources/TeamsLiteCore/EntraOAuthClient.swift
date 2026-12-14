@@ -71,10 +71,24 @@ public struct EntraOAuthConfiguration: Equatable, Sendable {
         self.graphBaseURL = graphBaseURL
     }
 
-    public static func scopes(allowSend: Bool) -> [String] {
+    public static func scopes(
+        allowSend: Bool,
+        includeCalendar: Bool = false,
+        includeMail: Bool = false
+    ) -> [String] {
         var result = ["offline_access", "User.Read", "Chat.Read"]
         if allowSend {
             result.append("ChatMessage.Send")
+        }
+        if includeCalendar {
+            result.append(allowSend ? "Calendars.ReadWrite" : "Calendars.Read")
+        }
+        if includeMail {
+            if allowSend {
+                result.append(contentsOf: ["Mail.ReadWrite", "Mail.Send"])
+            } else {
+                result.append("Mail.Read")
+            }
         }
         return result
     }

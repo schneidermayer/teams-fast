@@ -9,32 +9,40 @@ struct MainWindowView: View {
 
     var body: some View {
         ZStack {
-            HStack(spacing: 0) {
-                SidebarView(
+            VStack(spacing: 0) {
+                TeamsTopBarView(
                     coordinator: coordinator,
-                    focusedTarget: $focusedTarget,
-                    onOpenQuickSwitcher: { coordinator.isQuickSwitcherPresented = true }
+                    onOpenQuickSwitcher: { coordinator.isQuickSwitcherPresented = true },
+                    onOpenSearch: {
+                        coordinator.messageSearchScope = .currentWorkspace
+                        coordinator.isMessageSearchPresented = true
+                    }
                 )
-                .frame(width: 276)
 
                 Divider()
 
-                if let workspace = coordinator.selectedWorkspace {
-                    TimelineView(
+                HStack(spacing: 0) {
+                    TeamsAppRailView(
                         coordinator: coordinator,
-                        workspace: workspace,
-                        focusedTarget: $focusedTarget
+                        workspace: coordinator.selectedWorkspace
                     )
-                } else {
-                    ContentUnavailableView(
-                        "No Active Workspace",
-                        systemImage: "tray",
-                        description: Text("Add an account to start reading conversations.")
-                    )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    Divider()
+
+                    if let workspace = coordinator.selectedWorkspace {
+                        sectionContent(for: workspace)
+                    } else {
+                        ContentUnavailableView(
+                            "No Active Workspace",
+                            systemImage: "tray",
+                            description: Text("Add an account to start reading chats, calendar events, and mail.")
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(TeamsPalette.canvas)
+                    }
                 }
             }
-            .background(Color(nsColor: .windowBackgroundColor))
+            .background(TeamsPalette.canvas)
 
             if !coordinator.alerts.isEmpty {
                 InAppAlertOverlay(coordinator: coordinator)
@@ -47,7 +55,6 @@ struct MainWindowView: View {
                     focusedTarget: $focusedTarget,
                     onDismiss: restoreFocusAfterModal
                 )
-                .id(coordinator.isMessageSearchPresented)
             }
         }
         .background(
@@ -72,6 +79,35 @@ struct MainWindowView: View {
                 capturePreviousFocus()
                 focusedTarget = .messageSearch
             }
+        }
+    }
+
+    @ViewBuilder
+    private func sectionContent(for workspace: AccountWorkspace) -> some View {
+        switch workspace.activeSection {
+        case .activity:
+            ActivityView(coordinator: coordinator, workspace: workspace)
+        case .chat:
+            HStack(spacing: 0) {
+                SidebarView(
+                    coordinator: coordinator,
+                    workspace: workspace,
+                    focusedTarget: $focusedTarget
+                )
+                .frame(width: 280)
+
+                Divider()
+
+                TimelineView(
+                    coordinator: coordinator,
+                    workspace: workspace,
+                    focusedTarget: $focusedTarget
+                )
+            }
+        case .calendar:
+            CalendarView(coordinator: coordinator, workspace: workspace)
+        case .mail:
+            MailView(workspace: workspace)
         }
     }
 
