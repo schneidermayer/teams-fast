@@ -1,4 +1,4 @@
-# Contributing to TeamZip
+# Contributing to teams-lite
 
 Help us make everyday team chat fast and comfortable on a Mac. You can review a design, write a test or implement a small piece of the app. No live sign-in is needed.
 
@@ -12,7 +12,7 @@ Help us make everyday team chat fast and comfortable on a Mac. You can review a 
 | Performance | Create a repeatable sample of long threads with invented text. | Rerunning the fixture produces the same messages and ordering. |
 | Tests | Deliver a late reply from Cedar while Harbor is selected. | Only Cedar updates. Harbor keeps focus and its own draft. |
 
-Read the [implementation handoff](docs/HANDOFF.md) for the first milestone. Check [open issues](https://github.com/schneidermayer/TeamZip/issues) to avoid overlapping work. A small correction can go straight to a pull request. For a larger change, describe the user problem in an issue first so we can agree on the approach.
+Read the [implementation handoff](docs/HANDOFF.md) for the first milestone. Check [open issues](https://github.com/schneidermayer/teams-lite/issues) to avoid overlapping work. A small correction can go straight to a pull request. For a larger change, describe the user problem in an issue first so we can agree on the approach.
 
 ## Send a change
 

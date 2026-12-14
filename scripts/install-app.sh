@@ -4,8 +4,8 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
-APP_NAME="TeamZip"
-BUNDLE_ID="com.inndevs.teamzip"
+APP_NAME="teams-lite"
+BUNDLE_ID="com.inndevs.teams-lite"
 INSTALL_DIR="$HOME/Applications"
 DEST_APP="$INSTALL_DIR/${APP_NAME}.app"
 
@@ -70,7 +70,7 @@ EOF
 
 codesign --force --deep --sign - "$STAGE_APP"
 
-# Gracefully replace any already running instance of TeamZip.
+# Gracefully replace any already running instance of teams-lite.
 if pgrep -x "$APP_NAME" >/dev/null 2>&1; then
     osascript -e "tell application id \"${BUNDLE_ID}\" to quit" >/dev/null 2>&1 || true
     for _ in {1..15}; do

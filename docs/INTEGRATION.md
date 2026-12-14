@@ -2,7 +2,7 @@
 
 Reviewed on 14 December 2026
 
-TeamZip currently has no service integration. These notes identify engineering decisions and questions for counsel. Legal clearance remains open. The [MIT license](../LICENSE) covers the project code. Rights to use an online service, its data and its branding are separate.
+teams-lite currently has no service integration. These notes identify engineering decisions and questions for counsel. Legal clearance remains open. The [MIT license](../LICENSE) covers the project code. Rights to use an online service, its data and its branding are separate.
 
 ## Is the proposed use permitted?
 

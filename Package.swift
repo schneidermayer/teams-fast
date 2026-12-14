@@ -3,25 +3,25 @@
 import PackageDescription
 
 let package = Package(
-    name: "TeamZip",
+    name: "teams-lite",
     platforms: [
         .macOS(.v14),
     ],
     products: [
-        .executable(name: "TeamZip", targets: ["TeamZip"]),
-        .library(name: "TeamZipCore", targets: ["TeamZipCore"]),
+        .executable(name: "teams-lite", targets: ["TeamsLite"]),
+        .library(name: "TeamsLiteCore", targets: ["TeamsLiteCore"]),
     ],
     targets: [
         .target(
-            name: "TeamZipCore"
+            name: "TeamsLiteCore"
         ),
         .executableTarget(
-            name: "TeamZip",
-            dependencies: ["TeamZipCore"]
+            name: "TeamsLite",
+            dependencies: ["TeamsLiteCore"]
         ),
         .testTarget(
-            name: "TeamZipCoreTests",
-            dependencies: ["TeamZipCore"]
+            name: "TeamsLiteCoreTests",
+            dependencies: ["TeamsLiteCore"]
         ),
     ]
 )

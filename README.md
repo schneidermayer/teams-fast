@@ -1,12 +1,12 @@
-# TeamZip
+# teams-lite
 
 **Fast chat. Small footprint. Native to macOS.**
 
-TeamZip is a lightweight native macOS chat app in development for use with Microsoft Teams. Chats open quickly, long threads scroll smoothly via AppKit `NSTableView` cell reuse, reading position stays anchored when new messages arrive, and the app stays quiet when you’re away.
+teams-lite is a lightweight native macOS chat app in development for use with Microsoft Teams. Chats open quickly, long threads scroll smoothly via AppKit `NSTableView` cell reuse, reading position stays anchored when new messages arrive, and the app stays quiet when you’re away.
 
-**Status — offline two-account demo + opt-in read-only Graph preview.** Launching `TeamZip` runs completely offline by default with two fictional accounts (Cedar and Harbor). An opt-in read-only Microsoft Graph adapter (`Chat.Read`, manual refresh only, macOS Keychain token storage) is included behind an explicit preview sheet pending legal and tenant clearance (see [docs/INTEGRATION.md](docs/INTEGRATION.md)).
+**Status — offline two-account demo + opt-in read-only Graph preview.** Launching `teams-lite` runs completely offline by default with two fictional accounts (Cedar and Harbor). An opt-in read-only Microsoft Graph adapter (`Chat.Read`, manual refresh only, macOS Keychain token storage) is included behind an explicit preview sheet pending legal and tenant clearance (see [docs/INTEGRATION.md](docs/INTEGRATION.md)).
 
-![TeamZip offline demo window](docs/assets/demo-window.png)
+![teams-lite offline demo window](docs/assets/demo-window.png)
 
 ## Requirements
 
@@ -17,15 +17,15 @@ TeamZip is a lightweight native macOS chat app in development for use with Micro
 
 ```sh
 swift test
-swift run TeamZip --demo
+swift run teams-lite --demo
 ```
 
-Launching without arguments (`swift run TeamZip`) also stays completely offline.
+Launching without arguments (`swift run teams-lite`) also stays completely offline.
 
 To reproduce the isolated-process release benchmark:
 
 ```sh
-swift run -c release TeamZip --benchmark --idle-seconds 60
+swift run -c release teams-lite --benchmark --idle-seconds 60
 ```
 
 ## What’s built
@@ -57,20 +57,20 @@ swift run -c release TeamZip --benchmark --idle-seconds 60
 
 30 tests across 10 suites verify isolation, routing, drafts, in-flight sends, reactions, search, unread navigation, reading position, cache retention/deletion, credentials, notifications, meeting handoff, and the mocked read-only Graph adapter:
 
-- [`AccountIsolationTests.swift`](Tests/TeamZipCoreTests/AccountIsolationTests.swift)
-- [`NavigationAndDraftTests.swift`](Tests/TeamZipCoreTests/NavigationAndDraftTests.swift)
-- [`SendLifecycleTests.swift`](Tests/TeamZipCoreTests/SendLifecycleTests.swift)
-- [`EventRoutingTests.swift`](Tests/TeamZipCoreTests/EventRoutingTests.swift)
-- [`LifecycleTests.swift`](Tests/TeamZipCoreTests/LifecycleTests.swift)
-- [`BenchmarkFixtureTests.swift`](Tests/TeamZipCoreTests/BenchmarkFixtureTests.swift)
-- [`SearchReactionsUnreadTests.swift`](Tests/TeamZipCoreTests/SearchReactionsUnreadTests.swift)
-- [`AccountCacheTests.swift`](Tests/TeamZipCoreTests/AccountCacheTests.swift)
-- [`NotificationAndHandoffTests.swift`](Tests/TeamZipCoreTests/NotificationAndHandoffTests.swift)
-- [`GraphChatServiceTests.swift`](Tests/TeamZipCoreTests/GraphChatServiceTests.swift)
+- [`AccountIsolationTests.swift`](Tests/TeamsLiteCoreTests/AccountIsolationTests.swift)
+- [`NavigationAndDraftTests.swift`](Tests/TeamsLiteCoreTests/NavigationAndDraftTests.swift)
+- [`SendLifecycleTests.swift`](Tests/TeamsLiteCoreTests/SendLifecycleTests.swift)
+- [`EventRoutingTests.swift`](Tests/TeamsLiteCoreTests/EventRoutingTests.swift)
+- [`LifecycleTests.swift`](Tests/TeamsLiteCoreTests/LifecycleTests.swift)
+- [`BenchmarkFixtureTests.swift`](Tests/TeamsLiteCoreTests/BenchmarkFixtureTests.swift)
+- [`SearchReactionsUnreadTests.swift`](Tests/TeamsLiteCoreTests/SearchReactionsUnreadTests.swift)
+- [`AccountCacheTests.swift`](Tests/TeamsLiteCoreTests/AccountCacheTests.swift)
+- [`NotificationAndHandoffTests.swift`](Tests/TeamsLiteCoreTests/NotificationAndHandoffTests.swift)
+- [`GraphChatServiceTests.swift`](Tests/TeamsLiteCoreTests/GraphChatServiceTests.swift)
 
 ## Measured offline baseline
 
-Measured on a release build (`swift run -c release TeamZip --benchmark --idle-seconds 60`) in isolated child processes per session using `DemoFixtures.makeBenchmarkPair(conversationsPerAccount: 24, messagesPerConversation: 120)` with 100 warm switches and a 60-second idle window.
+Measured on a release build (`swift run -c release teams-lite --benchmark --idle-seconds 60`) in isolated child processes per session using `DemoFixtures.makeBenchmarkPair(conversationsPerAccount: 24, messagesPerConversation: 120)` with 100 warm switches and a 60-second idle window.
 
 - **Commit:** `f7e480f` (working tree)
 - **Machine:** Apple M3 Max, 96 GB RAM
@@ -89,7 +89,7 @@ We welcome first-time contributors, designers and anyone with a daily chat workf
 
 - [Read the implementation handoff](docs/HANDOFF.md) for architecture and milestones.
 - [Read the Rust + UniFFI evaluation](docs/RUST_EVALUATION.md) for the backend boundary decision.
-- [Pick a contribution](CONTRIBUTING.md) or [suggest a workflow](https://github.com/schneidermayer/TeamZip/issues/new). Please use fictional examples.
+- [Pick a contribution](CONTRIBUTING.md) or [suggest a workflow](https://github.com/schneidermayer/teams-lite/issues/new). Please use fictional examples.
 - [Review the service integration questions](docs/INTEGRATION.md) before proposing live sign-in.
 - [Report a security issue privately](SECURITY.md).
 
@@ -97,4 +97,4 @@ We welcome first-time contributors, designers and anyone with a daily chat workf
 
 [MIT](LICENSE) © 2026 Hannes Schneidermayer.
 
-TeamZip is an independent project. Microsoft does not sponsor or endorse it. Microsoft and Microsoft Teams are trademarks of the Microsoft group of companies.
+teams-lite is an independent project. Microsoft does not sponsor or endorse it. Microsoft and Microsoft Teams are trademarks of the Microsoft group of companies.

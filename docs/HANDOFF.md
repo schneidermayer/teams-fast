@@ -8,17 +8,17 @@ Open a direct chat, find a channel with ⌘K, read a thread and reply locally. K
 
 ## First pull request
 
-Create a Swift package with a macOS executable named `TeamZip`, a testable `TeamZipCore` target and a test target. Use SwiftUI for the window and AppKit where Mac focus or window behavior needs it. Choose and document the minimum macOS and Swift versions in the README. Keep this slice buildable with the standard toolchain.
+Create a Swift package with a macOS executable named `teams-lite`, a testable `TeamsLiteCore` target and a test target. Use SwiftUI for the window and AppKit where Mac focus or window behavior needs it. Choose and document the minimum macOS and Swift versions in the README. Keep this slice buildable with the standard toolchain.
 
 Proposed layout once implementation starts
 
 ```text
 Package.swift
 Sources/
-  TeamZip/            App entry point, window, keyboard commands and views
-  TeamZipCore/        Account state, events, routing and an in-memory demo service
+  TeamsLite/            App entry point, window, keyboard commands and views
+  TeamsLiteCore/        Account state, events, routing and an in-memory demo service
 Tests/
-  TeamZipCoreTests/   Account isolation, routing and lifecycle tests
+  TeamsLiteCoreTests/   Account isolation, routing and lifecycle tests
 ```
 
 1. **Seed an offline inbox.** Include a direct chat, a group chat and a channel with a reply thread. Write a failing isolation test. Seed Cedar and Harbor with distinct users in the same fictional tenant, both with a chat called `general` and a message called `m1`. Give the messages visibly different text. Repeat with different tenants.
@@ -30,7 +30,7 @@ Tests/
 
 ```sh
 swift test
-swift run TeamZip --demo
+swift run teams-lite --demo
 ```
 
 These are the acceptance commands for the first pull request. The package does not exist yet. Launching without arguments should also stay offline.
