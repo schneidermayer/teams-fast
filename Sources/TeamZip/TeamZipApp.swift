@@ -5,7 +5,6 @@ import TeamZipCore
 final class TeamZipAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.setActivationPolicy(.regular)
-        NSApplication.shared.activate(ignoringOtherApps: true)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -49,6 +48,13 @@ struct TeamZipCommands: Commands {
     let coordinator: AppCoordinator
 
     var body: some Commands {
+        CommandGroup(replacing: .appTermination) {
+            Button(AppVersion.quitMenuTitle()) {
+                NSApplication.shared.terminate(nil)
+            }
+            .keyboardShortcut("q", modifiers: .command)
+        }
+
         CommandMenu("Navigate") {
             Button("Quick Switcher") {
                 coordinator.isQuickSwitcherPresented.toggle()

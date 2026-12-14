@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO_ROOT"
+
+APP_NAME="TeamZip"
+BUNDLE_ID="com.inndevs.teamzip"
+INSTALL_DIR="$HOME/Applications"
+DEST_APP="$INSTALL_DIR/${APP_NAME}.app"
+
+LATEST_TAG="$(git describe --tags --abbrev=0 2>/dev/null || true)"
+if [[ -n "$LATEST_TAG" ]]; then
+    TAG_BASE="${LATEST_TAG#v}"
+    TAG_BASE="${TAG_BASE#V}"
+    COMMITS_SINCE="$(git rev-list --count "${LATEST_TAG}..HEAD")"
+    APP_VERSION="${TAG_BASE}-${COMMITS_SINCE}"
+else
+    COMMITS_SINCE="$(git rev-list --count HEAD)"
+    APP_VERSION="0.0-${COMMITS_SINCE}"
+fi
+
+echo "Building ${APP_NAME} ${APP_VERSION} (release)..."
+swift build -c release
+
+BINARY_PATH="$(swift build -c release --show-bin-path)/${APP_NAME}"
+if [[ ! -x "$BINARY_PATH" ]]; then
+    echo "Error: release binary not found at $BINARY_PATH" >&2
+    exit 1
+fi
+
+STAGE_DIR="$(mktemp -d)"
+trap 'rm -rf "$STAGE_DIR"' EXIT
+
+STAGE_APP="$STAGE_DIR/${APP_NAME}.app"
+mkdir -p "$STAGE_APP/Contents/MacOS" "$STAGE_APP/Contents/Resources"
+cp "$BINARY_PATH" "$STAGE_APP/Contents/MacOS/${APP_NAME}"
+chmod +x "$STAGE_APP/Contents/MacOS/${APP_NAME}"
+
+cat > "$STAGE_APP/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>${APP_NAME}</string>
+    <key>CFBundleExecutable</key>
+    <string>${APP_NAME}</string>
+    <key>CFBundleIdentifier</key>
+    <string>${BUNDLE_ID}</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>${APP_NAME}</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>${APP_VERSION}</string>
+    <key>CFBundleVersion</key>
+    <string>${COMMITS_SINCE}</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+</dict>
+</plist>
+EOF
+
+codesign --force --deep --sign - "$STAGE_APP"
+
+# Gracefully replace any already running instance of TeamZip.
+if pgrep -x "$APP_NAME" >/dev/null 2>&1; then
+    osascript -e "tell application id \"${BUNDLE_ID}\" to quit" >/dev/null 2>&1 || true
+    for _ in {1..15}; do
+        if ! pgrep -x "$APP_NAME" >/dev/null 2>&1; then
+            break
+        fi
+        sleep 0.2
+    done
+    if pgrep -x "$APP_NAME" >/dev/null 2>&1; then
+        pkill -x "$APP_NAME" || true
+        sleep 0.3
+    fi
+fi
+
+mkdir -p "$INSTALL_DIR"
+rm -rf "$DEST_APP"
+mv "$STAGE_APP" "$DEST_APP"
+
+open -g -a "$DEST_APP"
+echo "Installed and launched ${DEST_APP} (${APP_NAME} ${APP_VERSION})"
