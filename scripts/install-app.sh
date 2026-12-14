@@ -9,6 +9,13 @@ BUNDLE_ID="com.inndevs.teams-lite"
 INSTALL_DIR="$HOME/Applications"
 DEST_APP="$INSTALL_DIR/${APP_NAME}.app"
 
+# A build can carry its own public Entra registration. Never embed a client secret.
+ENTRA_CLIENT_ID="${TEAMS_LITE_ENTRA_CLIENT_ID:-}"
+if [[ -n "$ENTRA_CLIENT_ID" && ! "$ENTRA_CLIENT_ID" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]]; then
+    echo "Error: TEAMS_LITE_ENTRA_CLIENT_ID must be an application ID in UUID format." >&2
+    exit 1
+fi
+
 LATEST_TAG="$(git describe --tags --abbrev=0 2>/dev/null || true)"
 if [[ -n "$LATEST_TAG" ]]; then
     TAG_BASE="${LATEST_TAG#v}"
@@ -93,6 +100,10 @@ cat > "$STAGE_APP/Contents/Info.plist" <<EOF
 </dict>
 </plist>
 EOF
+
+if [[ -n "$ENTRA_CLIENT_ID" ]]; then
+    plutil -insert TeamsLiteEntraClientID -string "$ENTRA_CLIENT_ID" "$STAGE_APP/Contents/Info.plist"
+fi
 
 codesign --force --deep --sign - "$STAGE_APP"
 

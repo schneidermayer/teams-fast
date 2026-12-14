@@ -52,23 +52,55 @@ public struct EntraOAuthConfiguration: Equatable, Sendable {
     public let authorityHost: String
     public let graphBaseURL: URL
 
+    public static let defaultTenantID = "organizations"
     public static let defaultRedirectURI = URL(string: "teamslite://auth/callback")!
     public static let defaultGraphBaseURL = URL(string: "https://graph.microsoft.com/v1.0")!
 
     public init(
         clientID: String,
-        tenantID: String,
+        tenantID: String = EntraOAuthConfiguration.defaultTenantID,
         redirectURI: URL = EntraOAuthConfiguration.defaultRedirectURI,
         scopes: [String] = EntraOAuthConfiguration.scopes(allowSend: false),
         authorityHost: String = "login.microsoftonline.com",
         graphBaseURL: URL = EntraOAuthConfiguration.defaultGraphBaseURL
     ) {
-        self.clientID = clientID
-        self.tenantID = tenantID
+        self.clientID = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tenant = tenantID.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.tenantID = tenant.isEmpty ? Self.defaultTenantID : tenant
         self.redirectURI = redirectURI
         self.scopes = scopes
         self.authorityHost = authorityHost
         self.graphBaseURL = graphBaseURL
+    }
+
+    public func graphConfiguration(for profile: AccountProfile, allowSend: Bool) -> GraphClientConfiguration {
+        GraphClientConfiguration(
+            clientID: clientID,
+            tenantID: profile.tenantID.rawValue,
+            scopes: scopes,
+            allowSend: allowSend,
+            baseURL: graphBaseURL
+        )
+    }
+
+    fileprivate func endpoint(_ operation: String, queryItems: [URLQueryItem]? = nil) throws -> URL {
+        guard !clientID.isEmpty else {
+            throw EntraOAuthError.invalidConfiguration("Enter the Application (client) ID for teams-lite.")
+        }
+        guard tenantID.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9.-]*/) != nil else {
+            throw EntraOAuthError.invalidConfiguration("Enter a tenant ID or domain, or leave it blank for automatic selection.")
+        }
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = authorityHost
+        components.path = "/\(tenantID)/oauth2/v2.0/\(operation)"
+        components.queryItems = queryItems
+        // Form decoders read unescaped '+' in email aliases as a space.
+        components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        guard let url = components.url else {
+            throw EntraOAuthError.invalidConfiguration("Invalid Entra endpoint.")
+        }
+        return url
     }
 
     public static func scopes(
@@ -96,6 +128,7 @@ public struct EntraOAuthConfiguration: Equatable, Sendable {
 
 public enum EntraOAuthError: Error, Equatable, Sendable, LocalizedError {
     case invalidConfiguration(String)
+    case invalidCallback
     case stateMismatch
     case missingAuthorizationCode
     case authorizationDenied(code: String, description: String?)
@@ -107,6 +140,8 @@ public enum EntraOAuthError: Error, Equatable, Sendable, LocalizedError {
         switch self {
         case .invalidConfiguration(let reason):
             return reason
+        case .invalidCallback:
+            return "The sign-in response didn't match the registered callback for teams-lite."
         case .stateMismatch:
             return "Sign-in response state did not match the request."
         case .missingAuthorizationCode:
@@ -136,6 +171,11 @@ public struct VerifiedGraphUser: Equatable, Sendable, Codable {
         self.displayName = displayName
         self.userPrincipalName = userPrincipalName
     }
+}
+
+private struct GraphOrganization: Decodable {
+    let id: UUID
+    let displayName: String?
 }
 
 public struct EntraTokenResponse: Equatable, Sendable, Decodable {
@@ -185,18 +225,8 @@ public struct EntraOAuthClient: Sendable {
         pkce: PKCEChallenge,
         loginHint: String? = nil
     ) throws -> URL {
-        let clientID = configuration.clientID.trimmingCharacters(in: .whitespacesAndNewlines)
-        let tenantID = configuration.tenantID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clientID.isEmpty, !tenantID.isEmpty else {
-            throw EntraOAuthError.invalidConfiguration("Client ID and Tenant ID are required.")
-        }
-
-        var components = URLComponents()
-        components.scheme = "https"
-        components.host = configuration.authorityHost
-        components.path = "/\(tenantID)/oauth2/v2.0/authorize"
         var queryItems = [
-            URLQueryItem(name: "client_id", value: clientID),
+            URLQueryItem(name: "client_id", value: configuration.clientID),
             URLQueryItem(name: "response_type", value: "code"),
             URLQueryItem(name: "redirect_uri", value: configuration.redirectURI.absoluteString),
             URLQueryItem(name: "response_mode", value: "query"),
@@ -204,29 +234,37 @@ public struct EntraOAuthClient: Sendable {
             URLQueryItem(name: "state", value: pkce.state),
             URLQueryItem(name: "code_challenge", value: pkce.challenge),
             URLQueryItem(name: "code_challenge_method", value: pkce.method),
-            URLQueryItem(name: "prompt", value: "select_account"),
         ]
         if let hint = loginHint?.trimmingCharacters(in: .whitespacesAndNewlines), !hint.isEmpty {
             queryItems.append(URLQueryItem(name: "login_hint", value: hint))
+        } else {
+            queryItems.append(URLQueryItem(name: "prompt", value: "select_account"))
         }
-        components.queryItems = queryItems
 
-        guard let url = components.url else {
-            throw EntraOAuthError.invalidConfiguration("Failed to construct Entra authorization URL.")
-        }
-        return url
+        return try configuration.endpoint("authorize", queryItems: queryItems)
     }
 
-    public func parseCallbackURL(_ callbackURL: URL, expectedState: String) throws -> String {
-        guard let components = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false) else {
-            throw EntraOAuthError.missingAuthorizationCode
+    public func parseCallbackURL(
+        _ callbackURL: URL,
+        expectedState: String,
+        redirectURI: URL = EntraOAuthConfiguration.defaultRedirectURI
+    ) throws -> String {
+        guard var components = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false) else {
+            throw EntraOAuthError.invalidCallback
         }
         let items = components.queryItems ?? []
-        let query = Dictionary(items.compactMap { item -> (String, String)? in
-            guard let value = item.value else { return nil }
-            return (item.name, value)
-        }, uniquingKeysWith: { _, latest in latest })
+        components.query = nil
+        if components.fragment == "" { components.fragment = nil }
+        guard components.url == redirectURI else { throw EntraOAuthError.invalidCallback }
+        var query: [String: String] = [:]
+        for item in items {
+            guard query[item.name] == nil else { throw EntraOAuthError.invalidCallback }
+            query[item.name] = item.value ?? ""
+        }
 
+        if let state = query["state"], state != expectedState {
+            throw EntraOAuthError.stateMismatch
+        }
         if let errorCode = query["error"], !errorCode.isEmpty {
             throw EntraOAuthError.authorizationDenied(
                 code: errorCode,
@@ -234,7 +272,7 @@ public struct EntraOAuthClient: Sendable {
             )
         }
 
-        guard query["state"] == expectedState else {
+        guard query["state"] != nil else {
             throw EntraOAuthError.stateMismatch
         }
 
@@ -251,7 +289,7 @@ public struct EntraOAuthClient: Sendable {
     ) async throws -> EntraTokenResponse {
         let params: [(String, String)] = [
             ("grant_type", "authorization_code"),
-            ("client_id", configuration.clientID.trimmingCharacters(in: .whitespacesAndNewlines)),
+            ("client_id", configuration.clientID),
             ("code", code),
             ("redirect_uri", configuration.redirectURI.absoluteString),
             ("code_verifier", pkce.verifier),
@@ -270,7 +308,7 @@ public struct EntraOAuthClient: Sendable {
         }
         let params: [(String, String)] = [
             ("grant_type", "refresh_token"),
-            ("client_id", configuration.clientID.trimmingCharacters(in: .whitespacesAndNewlines)),
+            ("client_id", configuration.clientID),
             ("refresh_token", trimmed),
             ("scope", configuration.scopes.joined(separator: " ")),
         ]
@@ -281,21 +319,58 @@ public struct EntraOAuthClient: Sendable {
         accessToken: String,
         graphBaseURL: URL = EntraOAuthConfiguration.defaultGraphBaseURL
     ) async throws -> VerifiedGraphUser {
-        let url = graphBaseURL.appendingPathComponent("me")
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        try await fetchProfileData(
+            from: graphBaseURL.appendingPathComponent("me"),
+            fields: "id,displayName,userPrincipalName",
+            accessToken: accessToken
+        )
+    }
 
-        let (data, response) = try await transport.send(request)
-        guard (200..<300).contains(response.statusCode) else {
-            throw EntraOAuthError.profileLookupFailed(response.statusCode)
+    public func fetchAccountProfile(
+        accountID: AccountID,
+        accessToken: String,
+        configuration: EntraOAuthConfiguration,
+        workspaceLabel: String,
+        badgeTone: AccountBadgeTone
+    ) async throws -> AccountProfile {
+        let user = try await fetchVerifiedUserProfile(accessToken: accessToken, graphBaseURL: configuration.graphBaseURL)
+
+        // A guest's home domain can differ from the organization selected at sign-in.
+        let organizations: GraphListResponse<GraphOrganization>? = try? await fetchProfileData(
+            from: configuration.graphBaseURL.appendingPathComponent("organization"),
+            fields: "id,displayName",
+            accessToken: accessToken,
+            timeout: 5
+        )
+        try Task.checkCancellation()
+        let organization = organizations?.value.count == 1 ? organizations?.value.first : nil
+        if let requestedID = UUID(uuidString: configuration.tenantID),
+           let organization, requestedID != organization.id {
+            throw EntraOAuthError.invalidConfiguration("Microsoft returned a different organization than the requested tenant.")
         }
-        do {
-            return try JSONDecoder().decode(VerifiedGraphUser.self, from: data)
-        } catch {
-            throw EntraOAuthError.profileLookupFailed(response.statusCode)
+
+        let tenantID = organization?.id.uuidString.lowercased() ?? configuration.tenantID
+        let organizationName = organization?.displayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let label = workspaceLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = user.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let userName = name.isEmpty ? (user.userPrincipalName ?? "Work account") : name
+        let tenantName: String
+        if !organizationName.isEmpty {
+            tenantName = organizationName
+        } else if [EntraOAuthConfiguration.defaultTenantID, "common"].contains(tenantID.lowercased()) {
+            tenantName = "Work or school"
+        } else {
+            tenantName = tenantID
         }
+        return AccountProfile(
+            id: accountID,
+            displayName: label.isEmpty ? userName : label,
+            userDisplayName: userName,
+            userID: UserID(user.id),
+            tenantID: TenantID(tenantID),
+            tenantName: tenantName,
+            badgeTone: badgeTone
+        )
     }
 
     public func makeCredentials(
@@ -326,23 +401,31 @@ public struct EntraOAuthClient: Sendable {
 
     // MARK: - Private
 
+    private func fetchProfileData<T: Decodable>(
+        from url: URL,
+        fields: String,
+        accessToken: String,
+        timeout: TimeInterval = 60
+    ) async throws -> T {
+        let requestURL = url.appending(queryItems: [URLQueryItem(name: "$select", value: fields)])
+        var request = URLRequest(url: requestURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        let (data, response) = try await transport.send(request)
+        guard (200..<300).contains(response.statusCode),
+              let value = try? JSONDecoder().decode(T.self, from: data)
+        else {
+            throw EntraOAuthError.profileLookupFailed(response.statusCode)
+        }
+        return value
+    }
+
     private func postTokenRequest(
         parameters: [(String, String)],
         configuration: EntraOAuthConfiguration
     ) async throws -> EntraTokenResponse {
-        let tenantID = configuration.tenantID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !tenantID.isEmpty else {
-            throw EntraOAuthError.invalidConfiguration("Tenant ID is required.")
-        }
-
-        var components = URLComponents()
-        components.scheme = "https"
-        components.host = configuration.authorityHost
-        components.path = "/\(tenantID)/oauth2/v2.0/token"
-        guard let url = components.url else {
-            throw EntraOAuthError.invalidConfiguration("Invalid Entra token endpoint.")
-        }
-
+        let url = try configuration.endpoint("token")
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")

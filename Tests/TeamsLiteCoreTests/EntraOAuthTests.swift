@@ -25,7 +25,6 @@ struct EntraOAuthTests {
         let client = EntraOAuthClient()
         let config = EntraOAuthConfiguration(
             clientID: "11111111-2222-3333-4444-555555555555",
-            tenantID: "organizations",
             scopes: EntraOAuthConfiguration.scopes(allowSend: false)
         )
         let pkce = PKCEChallenge(verifier: "verifier-123", challenge: "challenge-abc", state: "state-xyz")
@@ -40,6 +39,8 @@ struct EntraOAuthTests {
             item.value.map { (item.name, $0) }
         })
         #expect(query["client_id"] == config.clientID)
+        #expect(query["redirect_uri"] == "teamslite://auth/callback")
+        #expect(query["prompt"] == "select_account")
         #expect(query["response_type"] == "code")
         #expect(query["code_challenge"] == "challenge-abc")
         #expect(query["code_challenge_method"] == "S256")
@@ -48,16 +49,32 @@ struct EntraOAuthTests {
         #expect(query["scope"] == "offline_access User.Read Chat.Read")
         #expect(query["login_hint"] == nil)
 
-        let hintedURL = try client.authorizationURL(configuration: config, pkce: pkce, loginHint: "mina@northwind.example")
+        let hintedURL = try client.authorizationURL(configuration: config, pkce: pkce, loginHint: "  mina+work@northwind.example ")
         let hintedComponents = try #require(URLComponents(url: hintedURL, resolvingAgainstBaseURL: false))
-        #expect(hintedComponents.queryItems?.first(where: { $0.name == "login_hint" })?.value == "mina@northwind.example")
+        #expect(hintedComponents.queryItems?.first(where: { $0.name == "login_hint" })?.value == "mina+work@northwind.example")
+        #expect(hintedURL.absoluteString.contains("mina%2Bwork"))
+        #expect(hintedComponents.queryItems?.first(where: { $0.name == "prompt" }) == nil)
 
         let okCallback = URL(string: "teamslite://auth/callback?code=auth-code-99&state=state-xyz")!
         #expect(try client.parseCallbackURL(okCallback, expectedState: "state-xyz") == "auth-code-99")
 
+        for invalid in [
+            "teamslite://other/callback?code=abc&state=state-xyz",
+            "teamslite://auth/other?code=abc&state=state-xyz",
+            "teamslite://auth/callback?code=abc&code=def&state=state-xyz",
+            "teamslite://auth/callback?code=abc&state=wrong&state=state-xyz",
+        ] {
+            #expect(throws: EntraOAuthError.invalidCallback) {
+                _ = try client.parseCallbackURL(URL(string: invalid)!, expectedState: "state-xyz")
+            }
+        }
+
         let badState = URL(string: "teamslite://auth/callback?code=auth-code-99&state=tampered")!
         #expect(throws: EntraOAuthError.stateMismatch) {
             _ = try client.parseCallbackURL(badState, expectedState: "state-xyz")
+        }
+        #expect(throws: EntraOAuthError.stateMismatch) {
+            _ = try client.parseCallbackURL(URL(string: "teamslite://auth/callback?code=abc")!, expectedState: "state-xyz")
         }
 
         let denied = URL(string: "teamslite://auth/callback?error=access_denied&error_description=User%20cancelled")!
@@ -70,6 +87,152 @@ struct EntraOAuthTests {
 
         let writeAll = EntraOAuthConfiguration.scopes(allowSend: true, includeCalendar: true, includeMail: true)
         #expect(writeAll == ["offline_access", "User.Read", "Chat.Read", "ChatMessage.Send", "Calendars.ReadWrite", "Mail.ReadWrite", "Mail.Send"])
+    }
+
+    @Test("Invalid registration or tenant paths stop before the browser or token exchange")
+    func invalidEntraSettings() async throws {
+        let transport = MockHTTPTransport { _ in throw URLError(.badURL) }
+        let client = EntraOAuthClient(transport: transport)
+        let pkce = try PKCEChallenge.generate()
+        for config in [
+            EntraOAuthConfiguration(clientID: "\n "),
+            EntraOAuthConfiguration(clientID: "client", tenantID: "https://tenant.example"),
+            EntraOAuthConfiguration(clientID: "client", tenantID: "a/../organizations"),
+        ] {
+            #expect(throws: EntraOAuthError.self) {
+                try client.authorizationURL(configuration: config, pkce: pkce)
+            }
+            await #expect(throws: EntraOAuthError.self) {
+                try await client.exchangeCode("code", pkce: pkce, configuration: config)
+            }
+        }
+        #expect(transport.recordedRequests().isEmpty)
+    }
+
+    @Test("Work and guest sign-ins retain their own client and resolved tenant through offline restore and refresh",
+          arguments: ["  ", "guest.example"])
+    @MainActor
+    func signInAndRefresh(tenant: String) async throws {
+        let isGuest = tenant == "guest.example"
+        let clientID = isGuest ? "22222222-2222-3333-4444-555555555555" : "11111111-2222-3333-4444-555555555555"
+        let organizationID = isGuest ? "bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee" : "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        let authority = isGuest ? tenant : "organizations"
+        let config = EntraOAuthConfiguration(clientID: " \(clientID) ", tenantID: tenant)
+        let transport = MockHTTPTransport { request in
+            let url = try #require(request.url)
+            let json: String
+            switch url.path {
+            case "/\(authority)/oauth2/v2.0/token":
+                let body = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+                #expect(body.contains("client_id=\(clientID)"))
+                #expect(body.contains("grant_type=authorization_code"))
+                json = #"{"access_token":"initial","refresh_token":"renew","expires_in":0}"#
+            case "/v1.0/me":
+                #expect(request.cachePolicy == .reloadIgnoringLocalCacheData)
+                #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer initial")
+                json = #"{"id":"user-42","displayName":"Mina Patel","userPrincipalName":"mina@home.example"}"#
+            case "/v1.0/organization":
+                #expect(url.host == "graph.microsoft.com")
+                #expect(request.cachePolicy == .reloadIgnoringLocalCacheData)
+                #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer initial")
+                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+                #expect(query == [URLQueryItem(name: "$select", value: "id,displayName")])
+                json = #"{"value":[{"id":"\#(organizationID)","displayName":"Northwind Studio"}]}"#
+            case "/\(organizationID)/oauth2/v2.0/token":
+                let body = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+                #expect(body.contains("client_id=\(clientID)"))
+                #expect(body.contains("grant_type=refresh_token"))
+                json = #"{"access_token":"rotated","expires_in":3600}"#
+            case "/v1.0/me/chats":
+                #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer rotated")
+                json = #"{"value":[]}"#
+            default:
+                Issue.record("Unexpected request to \(url.path)")
+                throw URLError(.badURL)
+            }
+            return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        let client = EntraOAuthClient(transport: transport)
+        let pkce = try PKCEChallenge.generate()
+        let url = try client.authorizationURL(configuration: config, pkce: pkce, loginHint: " \n")
+        #expect(url.path == "/\(authority)/oauth2/v2.0/authorize")
+        #expect(url.absoluteString.contains("prompt=select_account"))
+        let token = try await client.exchangeCode("code", pkce: pkce, configuration: config)
+        let profile = try await client.fetchAccountProfile(
+            accountID: .generate(), accessToken: token.accessToken, configuration: config,
+            workspaceLabel: isGuest ? " Guest " : " ", badgeTone: .cobalt
+        )
+        #expect(profile.displayName == (isGuest ? "Guest" : "Mina Patel"))
+        #expect(profile.userID == UserID("user-42"))
+        #expect(profile.tenantName == "Northwind Studio")
+        #expect(profile.tenantID == TenantID(organizationID))
+        let credentials = client.makeCredentials(
+            accountID: profile.id, tenantID: profile.tenantID, userID: profile.userID,
+            tokenResponse: token, fallbackScopes: config.scopes
+        )
+        let store = InMemoryCredentialStore()
+        let registry = InMemoryAccountRegistryStore()
+        let coordinator = AppCoordinator(credentialStore: store, accountRegistry: registry)
+        try coordinator.connectGraphAccount(
+            profile: profile, configuration: config.graphConfiguration(for: profile, allowSend: false),
+            credentials: credentials, transport: transport, oauthClient: client
+        )
+        let restored = AppCoordinator(credentialStore: store, accountRegistry: registry)
+        let workspaces = restored.restorePersistedAccounts(transport: transport, oauthClient: client)
+        #expect(transport.recordedRequests().count == 3)
+        let workspace = try #require(workspaces.first)
+        await workspace.refresh()
+        #expect(workspace.connectionState.isConnected)
+        #expect(transport.recordedRequests().count == 5)
+        #expect(try store.load(for: profile.id)?.tenantID == TenantID(organizationID))
+    }
+
+    @Test("An unauthenticated profile cannot create a work account")
+    func profileVerificationRequired() async throws {
+        let transport = MockHTTPTransport { request in
+            let url = try #require(request.url)
+            #expect(url.path == "/v1.0/me")
+            return (Data(), HTTPURLResponse(url: url, statusCode: 401, httpVersion: nil, headerFields: nil)!)
+        }
+        let client = EntraOAuthClient(transport: transport)
+        await #expect(throws: EntraOAuthError.profileLookupFailed(401)) {
+            try await client.fetchAccountProfile(
+                accountID: .generate(), accessToken: "invalid", configuration: .init(clientID: "client"),
+                workspaceLabel: "", badgeTone: .cobalt
+            )
+        }
+        #expect(transport.recordedRequests().count == 1)
+    }
+
+    @Test("A missing organization leaves the chosen authority intact, a conflicting GUID is rejected")
+    func organizationLookupFallbackAndMismatch() async throws {
+        let transport = MockHTTPTransport { request in
+            let url = try #require(request.url)
+            let (status, json): (Int, String)
+            if url.path.hasSuffix("/me") {
+                (status, json) = (200, #"{"id":"user-1","displayName":"Mina"}"#)
+            } else if request.value(forHTTPHeaderField: "Authorization") == "Bearer denied" {
+                (status, json) = (403, "{}")
+            } else {
+                (status, json) = (200, #"{"value":[{"id":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}]}"#)
+            }
+            return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!)
+        }
+        let client = EntraOAuthClient(transport: transport)
+        for tenant in ["organizations", "guest.example"] {
+            let config = EntraOAuthConfiguration(clientID: "client", tenantID: tenant)
+            let profile = try await client.fetchAccountProfile(
+                accountID: .generate(), accessToken: "denied", configuration: config, workspaceLabel: "", badgeTone: .pine
+            )
+            #expect(profile.tenantID == TenantID(tenant))
+            #expect(profile.tenantName == (tenant == "organizations" ? "Work or school" : tenant))
+        }
+        let config = EntraOAuthConfiguration(clientID: "client", tenantID: "11111111-2222-3333-4444-555555555555")
+        await #expect(throws: EntraOAuthError.self) {
+            try await client.fetchAccountProfile(
+                accountID: .generate(), accessToken: "other", configuration: config, workspaceLabel: "", badgeTone: .pine
+            )
+        }
     }
 
     @Test("Code exchange posts form-urlencoded PKCE verifier and /me verifies Microsoft user identity")

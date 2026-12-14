@@ -673,7 +673,7 @@ private struct AnyEncodable: Encodable {
 
 // MARK: - Graph DTOs
 
-private struct GraphListResponse<T: Decodable>: Decodable {
+struct GraphListResponse<T: Decodable>: Decodable {
     let value: [T]
     let nextLink: String?
     enum CodingKeys: String, CodingKey {
