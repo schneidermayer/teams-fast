@@ -162,12 +162,22 @@ public final class AppCoordinator {
             ),
             oauthClient: oauthClient
         )
-        let service = GraphChatService(
-            profile: record.profile,
-            configuration: config,
-            tokenProvider: provider,
-            transport: transport
-        )
+        let service: any ChatService
+        if config.usesNativeTeamsChat {
+            service = TeamsNativeChatService(
+                profile: record.profile,
+                configuration: config,
+                tokenProvider: provider,
+                transport: transport
+            )
+        } else {
+            service = GraphChatService(
+                profile: record.profile,
+                configuration: config,
+                tokenProvider: provider,
+                transport: transport
+            )
+        }
         return addAccount(profile: record.profile, service: service, selectIfFirst: false)
     }
 

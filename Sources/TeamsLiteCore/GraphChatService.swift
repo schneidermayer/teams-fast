@@ -7,6 +7,7 @@ public struct GraphClientConfiguration: Equatable, Sendable, Codable {
     public let allowSend: Bool
     public let includeCalendar: Bool
     public let includeMail: Bool
+    public let usesNativeTeamsChat: Bool
     public let baseURL: URL
 
     public init(
@@ -16,6 +17,7 @@ public struct GraphClientConfiguration: Equatable, Sendable, Codable {
         allowSend: Bool = false,
         includeCalendar: Bool? = nil,
         includeMail: Bool? = nil,
+        usesNativeTeamsChat: Bool? = nil,
         baseURL: URL = URL(string: "https://graph.microsoft.com/v1.0")!
     ) {
         self.clientID = clientID
@@ -24,17 +26,18 @@ public struct GraphClientConfiguration: Equatable, Sendable, Codable {
         self.allowSend = allowSend
         self.includeCalendar = includeCalendar ?? scopes.contains {
             let scope = $0.lowercased()
-            return scope.hasSuffix("/.default") || scope.split(separator: "/").last?.hasPrefix("calendars.") == true
+            return scope.hasSuffix("/.default") && scope.contains("graph.microsoft.com") || scope.split(separator: "/").last?.hasPrefix("calendars.") == true
         }
         self.includeMail = includeMail ?? scopes.contains {
             let scope = $0.lowercased()
-            return scope.hasSuffix("/.default") || scope.split(separator: "/").last?.hasPrefix("mail.") == true
+            return scope.hasSuffix("/.default") && scope.contains("graph.microsoft.com") || scope.split(separator: "/").last?.hasPrefix("mail.") == true
         }
+        self.usesNativeTeamsChat = usesNativeTeamsChat ?? scopes.contains { $0.lowercased().contains("api.spaces.skype.com") }
         self.baseURL = baseURL
     }
 
     private enum CodingKeys: String, CodingKey {
-        case clientID, tenantID, scopes, allowSend, includeCalendar, includeMail, baseURL
+        case clientID, tenantID, scopes, allowSend, includeCalendar, includeMail, usesNativeTeamsChat, baseURL
     }
 
     public init(from decoder: Decoder) throws {
@@ -47,6 +50,7 @@ public struct GraphClientConfiguration: Equatable, Sendable, Codable {
             allowSend: try container.decodeIfPresent(Bool.self, forKey: .allowSend) ?? false,
             includeCalendar: try container.decodeIfPresent(Bool.self, forKey: .includeCalendar),
             includeMail: try container.decodeIfPresent(Bool.self, forKey: .includeMail),
+            usesNativeTeamsChat: try container.decodeIfPresent(Bool.self, forKey: .usesNativeTeamsChat),
             baseURL: try container.decode(URL.self, forKey: .baseURL)
         )
     }

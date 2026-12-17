@@ -66,9 +66,16 @@ struct ConnectWorkAccountSheet: View {
 
                 Divider()
 
-                Toggle("Include calendar", isOn: $includeCalendar)
-                Toggle("Include company mail", isOn: $includeMail)
-                Toggle("Allow sending and editing", isOn: $allowSend)
+                if usesMicrosoftTeamsClient && authMode == .pkce {
+                    Text("Native Teams chat is read-only. Calendar, mail, and sending remain available with a custom Graph registration.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Toggle("Include calendar", isOn: $includeCalendar)
+                    Toggle("Include company mail", isOn: $includeMail)
+                    Toggle("Allow sending and editing", isOn: $allowSend)
+                }
             }
             .textFieldStyle(.roundedBorder)
             .disabled(isAuthenticating)

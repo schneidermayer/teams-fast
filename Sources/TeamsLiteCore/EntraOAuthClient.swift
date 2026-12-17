@@ -63,8 +63,8 @@ public struct EntraOAuthConfiguration: Equatable, Sendable {
     public static let microsoftTeamsUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0 Teams/26304.1206.5384.1209/50"
     public static let microsoftTeamsScopes = teamsScopes(
         allowSend: false,
-        includeCalendar: true,
-        includeMail: true
+        includeCalendar: false,
+        includeMail: false
     )
 
     public static func teamsScopes(
@@ -72,13 +72,9 @@ public struct EntraOAuthConfiguration: Equatable, Sendable {
         includeCalendar: Bool,
         includeMail: Bool
     ) -> [String] {
-        scopes(
-            allowSend: allowSend,
-            includeCalendar: includeCalendar,
-            includeMail: includeMail
-        ).map { scope in
-            scope == "offline_access" ? scope : "https://graph.microsoft.com/\(scope)"
-        }
+        // Teams desktop is preauthorized for its native chat resource, not Graph Chat.Read.
+        // Each resource needs its own token request; never mix Graph scopes with .default.
+        ["offline_access", "https://api.spaces.skype.com/.default"]
     }
 
     public init(
@@ -104,13 +100,14 @@ public struct EntraOAuthConfiguration: Equatable, Sendable {
         includeCalendar: Bool? = nil,
         includeMail: Bool? = nil
     ) -> GraphClientConfiguration {
-        GraphClientConfiguration(
+        let nativeTeams = scopes.contains { $0.lowercased().contains("api.spaces.skype.com") }
+        return GraphClientConfiguration(
             clientID: clientID,
             tenantID: profile.tenantID.rawValue,
             scopes: scopes,
             allowSend: allowSend,
-            includeCalendar: includeCalendar,
-            includeMail: includeMail,
+            includeCalendar: nativeTeams ? false : includeCalendar,
+            includeMail: nativeTeams ? false : includeMail,
             baseURL: graphBaseURL
         )
     }
@@ -367,6 +364,25 @@ public struct EntraOAuthClient: Sendable {
         workspaceLabel: String,
         badgeTone: AccountBadgeTone
     ) async throws -> AccountProfile {
+        if configuration.scopes.contains(where: { $0.lowercased().contains("api.spaces.skype.com") }) {
+            guard let identity = Self.nativeTeamsIdentity(fromAccessToken: accessToken) else {
+                throw EntraOAuthError.invalidConfiguration("The Teams token did not contain the required user and organization claims.")
+            }
+            if let requestedID = UUID(uuidString: configuration.tenantID), requestedID.uuidString.lowercased() != identity.tenantID {
+                throw EntraOAuthError.invalidConfiguration("Microsoft returned a different organization than the requested tenant.")
+            }
+            let label = workspaceLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+            return AccountProfile(
+                id: accountID,
+                displayName: label.isEmpty ? identity.displayName : label,
+                userDisplayName: identity.displayName,
+                userID: UserID(identity.userID),
+                tenantID: TenantID(identity.tenantID),
+                tenantName: configuration.tenantID == EntraOAuthConfiguration.defaultTenantID ? "Microsoft Teams" : configuration.tenantID,
+                badgeTone: badgeTone
+            )
+        }
+
         let user = try await fetchVerifiedUserProfile(accessToken: accessToken, graphBaseURL: configuration.graphBaseURL)
 
         // A guest's home domain can differ from the organization selected at sign-in.
@@ -442,20 +458,56 @@ public struct EntraOAuthClient: Sendable {
         )
     }
 
+    struct NativeTeamsIdentity: Equatable {
+        let tenantID: String
+        let userID: String
+        let displayName: String
+    }
+
+    static func nativeTeamsIdentity(fromAccessToken accessToken: String) -> NativeTeamsIdentity? {
+        struct Claims: Decodable {
+            let tid: String?
+            let oid: String?
+            let name: String?
+            let uniqueName: String?
+            let upn: String?
+            let preferredUsername: String?
+
+            enum CodingKeys: String, CodingKey {
+                case tid, oid, name, upn
+                case uniqueName = "unique_name"
+                case preferredUsername = "preferred_username"
+            }
+        }
+        guard let data = jwtPayload(from: accessToken),
+              let claims = try? JSONDecoder().decode(Claims.self, from: data),
+              let tid = claims.tid.flatMap({ UUID(uuidString: $0) })?.uuidString.lowercased(),
+              let oid = claims.oid, !oid.isEmpty
+        else { return nil }
+        let name = [claims.name, claims.uniqueName, claims.upn, claims.preferredUsername]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty } ?? "Work account"
+        return NativeTeamsIdentity(tenantID: tid, userID: oid, displayName: name)
+    }
+
     static func tenantID(fromAccessToken accessToken: String) -> String? {
         struct Claims: Decodable { let tid: String? }
+        guard let data = jwtPayload(from: accessToken),
+              let claims = try? JSONDecoder().decode(Claims.self, from: data),
+              let tid = claims.tid,
+              UUID(uuidString: tid) != nil
+        else { return nil }
+        return tid.lowercased()
+    }
+
+    private static func jwtPayload(from accessToken: String) -> Data? {
         let segments = accessToken.split(separator: ".", omittingEmptySubsequences: false)
         guard segments.count == 3 else { return nil }
         var payload = String(segments[1])
             .replacingOccurrences(of: "-", with: "+")
             .replacingOccurrences(of: "_", with: "/")
         payload += String(repeating: "=", count: (4 - payload.count % 4) % 4)
-        guard let data = Data(base64Encoded: payload),
-              let claims = try? JSONDecoder().decode(Claims.self, from: data),
-              let tid = claims.tid,
-              UUID(uuidString: tid) != nil
-        else { return nil }
-        return tid.lowercased()
+        return Data(base64Encoded: payload)
     }
 
     // MARK: - Private

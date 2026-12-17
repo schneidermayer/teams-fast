@@ -20,48 +20,39 @@ struct EntraOAuthTests {
         #expect(!generated.state.isEmpty)
     }
 
-    @Test("Microsoft Teams desktop identity uses native sign-in and the token tenant without organization lookup")
+    @Test("Microsoft Teams native sign-in uses Skype resource scopes and token claims without Graph profile lookup")
     func microsoftTeamsDesktopIdentity() async throws {
         let tenantID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
-        let payload = Data(#"{"tid":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}"#.utf8)
+        let payload = Data(#"{"tid":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","oid":"user-teams","name":"Teams User"}"#.utf8)
             .base64EncodedString()
             .replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "=", with: "")
         let accessToken = "e30.\(payload).signature"
         #expect(EntraOAuthClient.tenantID(fromAccessToken: accessToken) == tenantID)
-        #expect(EntraOAuthClient.tenantID(fromAccessToken: "not-a-jwt") == nil)
+        #expect(EntraOAuthClient.nativeTeamsIdentity(fromAccessToken: accessToken)?.userID == "user-teams")
+        #expect(EntraOAuthClient.nativeTeamsIdentity(fromAccessToken: "not-a-jwt") == nil)
 
         let config = EntraOAuthConfiguration()
         #expect(config.clientID == "1fec8e78-bce4-4aaf-ab1b-5451cc387264")
         #expect(config.redirectURI.absoluteString == "https://login.microsoftonline.com/common/oauth2/nativeclient")
-        #expect(config.scopes == [
-            "offline_access",
-            "https://graph.microsoft.com/User.Read",
-            "https://graph.microsoft.com/Chat.Read",
-            "https://graph.microsoft.com/Calendars.Read",
-            "https://graph.microsoft.com/Mail.Read",
-        ])
+        #expect(config.scopes == ["offline_access", "https://api.spaces.skype.com/.default"])
+        #expect(!config.scopes.contains { $0.contains("graph.microsoft.com") })
 
         let transport = MockHTTPTransport { request in
             let url = try #require(request.url)
-            if url.path == "/organizations/oauth2/v2.0/token" {
-                #expect(request.value(forHTTPHeaderField: "x-client-SKU") == "MSAL.xplat.macOS")
-                #expect(request.value(forHTTPHeaderField: "x-client-VER") == "0.20.6")
-                #expect(request.value(forHTTPHeaderField: "X-OneAuth-Version") == "11.2.3")
-                #expect(request.value(forHTTPHeaderField: "User-Agent") == "OneAuth/11.2.3 (macOS)")
-                #expect(request.value(forHTTPHeaderField: "return-client-request-id") == "true")
-                #expect(request.value(forHTTPHeaderField: "client-request-id")?.isEmpty == false)
-                let body = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
-                #expect(body.contains("scope=offline_access%20https://graph.microsoft.com/User.Read%20https://graph.microsoft.com/Chat.Read%20https://graph.microsoft.com/Calendars.Read%20https://graph.microsoft.com/Mail.Read"))
-                #expect(!body.contains(".default"))
-                #expect(!body.contains("client_secret"))
-                return (Data(#"{"access_token":"\#(accessToken)","refresh_token":"renew","expires_in":3600}"#.utf8),
-                        HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
-            }
-            #expect(url.path == "/v1.0/me")
-            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer \(accessToken)")
-            return (Data(#"{"id":"user-teams","displayName":"Teams User"}"#.utf8),
+            #expect(url.path == "/organizations/oauth2/v2.0/token")
+            #expect(request.value(forHTTPHeaderField: "x-client-SKU") == "MSAL.xplat.macOS")
+            #expect(request.value(forHTTPHeaderField: "x-client-VER") == "0.20.6")
+            #expect(request.value(forHTTPHeaderField: "X-OneAuth-Version") == "11.2.3")
+            #expect(request.value(forHTTPHeaderField: "User-Agent") == "OneAuth/11.2.3 (macOS)")
+            #expect(request.value(forHTTPHeaderField: "return-client-request-id") == "true")
+            #expect(request.value(forHTTPHeaderField: "client-request-id")?.isEmpty == false)
+            let body = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+            #expect(body.contains("scope=offline_access%20https://api.spaces.skype.com/.default"))
+            #expect(!body.contains("graph.microsoft.com"))
+            #expect(!body.contains("client_secret"))
+            return (Data(#"{"access_token":"\#(accessToken)","refresh_token":"renew","expires_in":3600}"#.utf8),
                     HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         }
         let client = EntraOAuthClient(transport: transport)
@@ -71,11 +62,7 @@ struct EntraOAuthTests {
         #expect(query.contains(URLQueryItem(name: "redirect_uri", value: config.redirectURI.absoluteString)))
         #expect(query.contains(URLQueryItem(name: "haschrome", value: "1")))
         #expect(query.contains(URLQueryItem(name: "x-client-SKU", value: "MSAL.xplat.macOS")))
-        #expect(query.contains(URLQueryItem(name: "scope", value: "offline_access https://graph.microsoft.com/User.Read https://graph.microsoft.com/Chat.Read https://graph.microsoft.com/Calendars.Read https://graph.microsoft.com/Mail.Read")))
-        #expect(!query.contains { $0.name == "scope" && $0.value?.contains(".default") == true })
-        #expect(EntraOAuthConfiguration.teamsScopes(allowSend: false, includeCalendar: false, includeMail: false) == [
-            "offline_access", "https://graph.microsoft.com/User.Read", "https://graph.microsoft.com/Chat.Read",
-        ])
+        #expect(query.contains(URLQueryItem(name: "scope", value: "offline_access https://api.spaces.skype.com/.default")))
 
         let callback = URL(string: "\(config.redirectURI.absoluteString)?code=teams-code&state=state")!
         #expect(try client.parseCallbackURL(callback, expectedState: "state", redirectURI: config.redirectURI) == "teams-code")
@@ -85,31 +72,26 @@ struct EntraOAuthTests {
             workspaceLabel: "SBB", badgeTone: .cobalt
         )
         #expect(profile.displayName == "SBB")
+        #expect(profile.userDisplayName == "Teams User")
+        #expect(profile.userID == UserID("user-teams"))
         #expect(profile.tenantID == TenantID(tenantID))
-        #expect(transport.recordedRequests().map { $0.url?.path } == [
-            "/organizations/oauth2/v2.0/token", "/v1.0/me",
-        ])
+        #expect(transport.recordedRequests().map { $0.url?.path } == ["/organizations/oauth2/v2.0/token"])
 
-        let service = GraphChatService(
-            profile: profile,
-            configuration: config.graphConfiguration(for: profile, allowSend: false),
-            tokenProvider: CredentialStoreTokenProvider(store: InMemoryCredentialStore()),
-            transport: transport
-        )
-        #expect(service.supportsCalendar)
-        #expect(service.supportsMail)
+        let nativeConfiguration = config.graphConfiguration(for: profile, allowSend: false)
+        #expect(nativeConfiguration.usesNativeTeamsChat)
+        #expect(!nativeConfiguration.includeCalendar)
+        #expect(!nativeConfiguration.includeMail)
 
-        let disabledConfiguration = config.graphConfiguration(
-            for: profile, allowSend: false, includeCalendar: false, includeMail: false
+        let graphConfiguration = GraphClientConfiguration(
+            clientID: "graph", tenantID: "tenant",
+            scopes: ["https://graph.microsoft.com/Calendars.Read", "https://graph.microsoft.com/Mail.Read"]
         )
-        let disabledService = GraphChatService(
-            profile: profile,
-            configuration: disabledConfiguration,
-            tokenProvider: CredentialStoreTokenProvider(store: InMemoryCredentialStore()),
-            transport: transport
+        #expect(graphConfiguration.includeCalendar)
+        #expect(graphConfiguration.includeMail)
+        let disabledConfiguration = GraphClientConfiguration(
+            clientID: "graph", tenantID: "tenant", scopes: ["https://graph.microsoft.com/.default"],
+            includeCalendar: false, includeMail: false
         )
-        #expect(!disabledService.supportsCalendar)
-        #expect(!disabledService.supportsMail)
         let persisted = try JSONEncoder().encode(disabledConfiguration)
         let restored = try JSONDecoder().decode(GraphClientConfiguration.self, from: persisted)
         #expect(!restored.includeCalendar)
@@ -119,6 +101,7 @@ struct EntraOAuthTests {
         let legacy = try JSONDecoder().decode(GraphClientConfiguration.self, from: legacyRecord)
         #expect(legacy.includeCalendar)
         #expect(!legacy.includeMail)
+        #expect(!legacy.usesNativeTeamsChat)
     }
 
     @Test("Authorization URL and callback validation enforce state and surface Entra errors")
@@ -304,7 +287,7 @@ struct EntraOAuthTests {
         let client = EntraOAuthClient(transport: transport)
         await #expect(throws: EntraOAuthError.profileLookupFailed(401)) {
             try await client.fetchAccountProfile(
-                accountID: .generate(), accessToken: "invalid", configuration: .init(clientID: "client"),
+                accountID: .generate(), accessToken: "invalid", configuration: .init(clientID: "client", scopes: ["User.Read", "Chat.Read"]),
                 workspaceLabel: "", badgeTone: .cobalt
             )
         }
@@ -327,14 +310,14 @@ struct EntraOAuthTests {
         }
         let client = EntraOAuthClient(transport: transport)
         for tenant in ["organizations", "guest.example"] {
-            let config = EntraOAuthConfiguration(clientID: "client", tenantID: tenant)
+            let config = EntraOAuthConfiguration(clientID: "client", tenantID: tenant, scopes: ["User.Read", "Chat.Read"])
             let profile = try await client.fetchAccountProfile(
                 accountID: .generate(), accessToken: "denied", configuration: config, workspaceLabel: "", badgeTone: .pine
             )
             #expect(profile.tenantID == TenantID(tenant))
             #expect(profile.tenantName == (tenant == "organizations" ? "Work or school" : tenant))
         }
-        let config = EntraOAuthConfiguration(clientID: "client", tenantID: "11111111-2222-3333-4444-555555555555")
+        let config = EntraOAuthConfiguration(clientID: "client", tenantID: "11111111-2222-3333-4444-555555555555", scopes: ["User.Read", "Chat.Read"])
         await #expect(throws: EntraOAuthError.self) {
             try await client.fetchAccountProfile(
                 accountID: .generate(), accessToken: "other", configuration: config, workspaceLabel: "", badgeTone: .pine
