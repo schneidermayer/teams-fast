@@ -24,11 +24,11 @@ public struct GraphClientConfiguration: Equatable, Sendable, Codable {
         self.allowSend = allowSend
         self.includeCalendar = includeCalendar ?? scopes.contains {
             let scope = $0.lowercased()
-            return scope.hasSuffix("/.default") || scope.hasPrefix("calendars.")
+            return scope.hasSuffix("/.default") || scope.split(separator: "/").last?.hasPrefix("calendars.") == true
         }
         self.includeMail = includeMail ?? scopes.contains {
             let scope = $0.lowercased()
-            return scope.hasSuffix("/.default") || scope.hasPrefix("mail.")
+            return scope.hasSuffix("/.default") || scope.split(separator: "/").last?.hasPrefix("mail.") == true
         }
         self.baseURL = baseURL
     }
@@ -518,6 +518,10 @@ public actor GraphChatService: ChatService {
         request.httpMethod = method
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if configuration.clientID == EntraOAuthConfiguration.microsoftTeamsClientID {
+            request.setValue(EntraOAuthConfiguration.microsoftTeamsUserAgent, forHTTPHeaderField: "User-Agent")
+            request.setValue(UUID().uuidString.lowercased(), forHTTPHeaderField: "client-request-id")
+        }
         for (key, value) in headers {
             request.setValue(value, forHTTPHeaderField: key)
         }
@@ -527,22 +531,35 @@ public actor GraphChatService: ChatService {
         }
 
         let (data, httpResponse) = try await transport.send(request)
-        try validateHTTPResponse(httpResponse)
+        try validateHTTPResponse(httpResponse, body: data)
         return data
     }
 
-    private func validateHTTPResponse(_ response: HTTPURLResponse) throws {
+    private func validateHTTPResponse(_ response: HTTPURLResponse, body: Data = Data()) throws {
         switch response.statusCode {
         case 200..<300:
             return
         case 401, 403:
-            throw ChatServiceError.unavailable("Authorization required or tenant consent revoked (HTTP \(response.statusCode)).")
+            throw ChatServiceError.unavailable(
+                "Authorization required or tenant consent revoked (HTTP \(response.statusCode))\(Self.graphErrorDetail(from: body))."
+            )
         case 429, 503:
             let retrySeconds = response.value(forHTTPHeaderField: "Retry-After").flatMap(Int.init)
             throw ChatServiceError.rateLimited(retryAfterSeconds: retrySeconds)
         default:
             throw ChatServiceError.unavailable("Graph request failed (HTTP \(response.statusCode)).")
         }
+    }
+
+    private static func graphErrorDetail(from data: Data) -> String {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let error = root["error"] as? [String: Any]
+        else { return "" }
+        let code = error["code"] as? String ?? "GraphError"
+        let message = (error["message"] as? String ?? "")
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+        return message.isEmpty ? ": \(code)" : ": \(code) — \(message.prefix(500))"
     }
 
     private func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {

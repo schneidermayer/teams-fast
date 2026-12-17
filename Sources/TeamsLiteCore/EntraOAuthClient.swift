@@ -60,12 +60,26 @@ public struct EntraOAuthConfiguration: Equatable, Sendable {
     public static let teamsLiteRedirectURI = URL(string: "teamslite://auth/callback")!
     public static let defaultRedirectURI = microsoftTeamsRedirectURI
     public static let defaultGraphBaseURL = URL(string: "https://graph.microsoft.com/v1.0")!
-    public static let microsoftTeamsScopes = [
-        "offline_access",
-        "https://graph.microsoft.com/User.Read",
-        "https://graph.microsoft.com/Chat.Read",
-        "https://graph.microsoft.com/.default",
-    ]
+    public static let microsoftTeamsUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0 Teams/26304.1206.5384.1209/50"
+    public static let microsoftTeamsScopes = teamsScopes(
+        allowSend: false,
+        includeCalendar: true,
+        includeMail: true
+    )
+
+    public static func teamsScopes(
+        allowSend: Bool,
+        includeCalendar: Bool,
+        includeMail: Bool
+    ) -> [String] {
+        scopes(
+            allowSend: allowSend,
+            includeCalendar: includeCalendar,
+            includeMail: includeMail
+        ).map { scope in
+            scope == "offline_access" ? scope : "https://graph.microsoft.com/\(scope)"
+        }
+    }
 
     public init(
         clientID: String = EntraOAuthConfiguration.microsoftTeamsClientID,

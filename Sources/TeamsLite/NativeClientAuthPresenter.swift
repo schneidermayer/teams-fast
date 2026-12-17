@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import WebKit
+import TeamsLiteCore
 
 /// Hosts the Microsoft desktop sign-in page and captures its HTTPS native-client
 /// redirect before WebKit attempts to load it. ASWebAuthenticationSession only
@@ -23,6 +24,7 @@ final class NativeClientAuthPresenter: NSObject, WKNavigationDelegate, NSWindowD
             Self.activePresenter = self
 
             let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 520, height: 720))
+            webView.customUserAgent = EntraOAuthConfiguration.microsoftTeamsUserAgent
             webView.navigationDelegate = self
             webView.allowsBackForwardNavigationGestures = true
             webView.allowsMagnification = true

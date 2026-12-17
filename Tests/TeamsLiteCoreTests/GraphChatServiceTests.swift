@@ -135,6 +135,34 @@ struct GraphChatServiceTests {
         #expect(transport.recordedRequests().count == 1)
     }
 
+    @Test("Teams Graph requests use captured client metadata and preserve authorization diagnostics")
+    func teamsGraphMetadataAndAuthorizationDiagnostics() async throws {
+        let store = InMemoryCredentialStore()
+        let profile = makeProfile(id: "acct-graph-teams", name: "Teams", userID: "u-teams", tenantID: "t-teams")
+        try store.save(StoredAccountCredentials(
+            accountID: profile.id, tenantID: profile.tenantID, userID: profile.userID, accessToken: "mock-teams"
+        ))
+        let transport = MockHTTPTransport { request in
+            #expect(request.value(forHTTPHeaderField: "User-Agent") == EntraOAuthConfiguration.microsoftTeamsUserAgent)
+            #expect(request.value(forHTTPHeaderField: "client-request-id")?.isEmpty == false)
+            let body = Data(#"{"error":{"code":"Authorization_RequestDenied","message":"Insufficient privileges for chats."}}"#.utf8)
+            return (body, HTTPURLResponse(url: request.url!, statusCode: 403, httpVersion: nil, headerFields: nil)!)
+        }
+        let service = GraphChatService(
+            profile: profile,
+            configuration: GraphClientConfiguration(clientID: EntraOAuthConfiguration.microsoftTeamsClientID, tenantID: "t-teams"),
+            tokenProvider: CredentialStoreTokenProvider(store: store),
+            transport: transport
+        )
+        do {
+            _ = try await service.listConversations(accountID: profile.id, sessionGeneration: SessionGeneration(1))
+            Issue.record("Expected Graph authorization error")
+        } catch {
+            #expect(error.localizedDescription.contains("Authorization_RequestDenied"))
+            #expect(error.localizedDescription.contains("Insufficient privileges for chats."))
+        }
+    }
+
     @Test("Two Graph workspaces stay isolated and only refresh on explicit manual request")
     @MainActor
     func twoGraphWorkspacesIsolatedAndManualRefreshOnly() async throws {

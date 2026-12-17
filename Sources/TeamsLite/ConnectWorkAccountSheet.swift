@@ -186,7 +186,11 @@ struct ConnectWorkAccountSheet: View {
             tenantID: tenantID,
             redirectURI: selectedRedirectURI,
             scopes: usesMicrosoftTeamsClient
-                ? EntraOAuthConfiguration.microsoftTeamsScopes
+                ? EntraOAuthConfiguration.teamsScopes(
+                    allowSend: allowSend,
+                    includeCalendar: includeCalendar,
+                    includeMail: includeMail
+                )
                 : EntraOAuthConfiguration.scopes(
                     allowSend: allowSend,
                     includeCalendar: includeCalendar,
