@@ -4,7 +4,7 @@ public enum WorkspaceSection: String, CaseIterable, Sendable, Identifiable {
     case activity, chat, direct, groups, meetings, channels, calendar, mail, calls
 
     public var id: String { rawValue }
-    public var title: String { self == .chat ? "Recent" : rawValue.capitalized }
+    public var title: String { rawValue.capitalized }
 
     public var isChat: Bool {
         switch self {
@@ -101,6 +101,8 @@ public struct Conversation: Equatable, Sendable, Identifiable, Codable {
     public var lastActivityAt: Date
     public var unreadCount: Int
     public var lastReadMessageID: MessageID?
+    // Keep subsecond precision even when the cache encodes dates as whole seconds.
+    var readThrough: TimeInterval?
 
     public init(
         key: ConversationKey,
@@ -134,6 +136,7 @@ public struct Conversation: Equatable, Sendable, Identifiable, Codable {
 public struct ReactionReactor: Equatable, Hashable, Sendable, Codable {
     public let userID: UserID
     public let displayName: String
+    var nativeKey: String?
 
     public init(userID: UserID, displayName: String) {
         self.userID = userID
@@ -154,6 +157,10 @@ public struct MessageReaction: Equatable, Sendable, Codable, Identifiable {
 
     public func contains(userID: UserID) -> Bool {
         reactors.contains(where: { $0.userID == userID })
+    }
+
+    func nativeKey(for userID: UserID) -> String? {
+        (reactors.first { $0.userID == userID } ?? reactors.first)?.nativeKey
     }
 }
 
@@ -310,7 +317,7 @@ public enum TimelineRow: Equatable, Sendable, Identifiable {
 }
 
 public struct TimelineSnapshot: Equatable, Sendable {
-    public let rows: [TimelineRow]
+    public private(set) var rows: [TimelineRow]
     public let rowIndexByMessageID: [MessageID: Int]
 
     public static let empty = TimelineSnapshot(rows: [], rowIndexByMessageID: [:])
@@ -319,9 +326,20 @@ public struct TimelineSnapshot: Equatable, Sendable {
         self.rows = rows
         self.rowIndexByMessageID = rowIndexByMessageID
     }
+
+    mutating func updateReactions(from message: ChatMessage) {
+        guard let index = rowIndexByMessageID[message.messageID], rows[index].id == message.key else { return }
+        switch rows[index] {
+        case .rootMessage(_, let count, let url):
+            rows[index] = .rootMessage(message, replyCount: count, meetingURL: url)
+        case .threadReply(_, let root, let last, let url):
+            rows[index] = .threadReply(message, rootMessageID: root, isLastReply: last, meetingURL: url)
+        }
+    }
 }
 
 public enum MessageSearchScope: String, CaseIterable, Sendable, Identifiable {
+    case currentChat
     case currentWorkspace
     case allWorkspaces
 
@@ -329,8 +347,9 @@ public enum MessageSearchScope: String, CaseIterable, Sendable, Identifiable {
 
     public var title: String {
         switch self {
-        case .currentWorkspace: return "This Workspace"
-        case .allWorkspaces: return "All Workspaces"
+        case .currentChat: return "This chat"
+        case .currentWorkspace: return "This account"
+        case .allWorkspaces: return "All accounts"
         }
     }
 }

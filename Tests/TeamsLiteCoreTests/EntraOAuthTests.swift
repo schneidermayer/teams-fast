@@ -4,6 +4,27 @@ import Testing
 
 @Suite("Microsoft Entra OAuth 2.0 + PKCE and Token Refresh")
 struct EntraOAuthTests {
+    @Test("Custom sign-in requests presence and read sync only when enabled")
+    func optionalScopes() {
+        let standard = EntraOAuthConfiguration.scopes(allowSend: true)
+        #expect(!standard.contains("Chat.ReadWrite"))
+        #expect(!standard.contains("Presence.Read.All"))
+        #expect(!standard.contains("Presence.ReadWrite"))
+        let readOnly = EntraOAuthConfiguration.scopes(
+            allowSend: false, includePresence: true, syncReadState: true, allowKeepGreen: true
+        )
+        #expect(!readOnly.contains("Presence.ReadWrite"))
+        #expect(readOnly.contains("Presence.Read.All"))
+        #expect(readOnly.contains("Chat.Read"))
+        #expect(!readOnly.contains("Chat.ReadWrite"))
+        let synced = EntraOAuthConfiguration.scopes(allowSend: true, syncReadState: true, allowKeepGreen: true)
+        #expect(synced.contains("Presence.ReadWrite"))
+        #expect(synced.contains("Presence.Read"))
+        #expect(!synced.contains("Presence.Read.All"))
+        #expect(synced.contains("Chat.ReadWrite"))
+        #expect(!synced.contains("Chat.Read"))
+    }
+
     @Test("PKCE verifier and S256 challenge match RFC 7636 Appendix B test vector")
     func pkceChallengeMatchesRFC7636() throws {
         let rfcVerifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"

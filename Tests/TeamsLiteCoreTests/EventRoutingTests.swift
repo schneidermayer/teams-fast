@@ -121,8 +121,10 @@ struct EventRoutingTests {
 
         #expect(cedar.conversation(for: dmElena)?.unreadCount == 1)
         #expect(cedar.conversation(for: dmElena)?.lastReadMessageID == lastReadBefore)
+        #expect(coordinator.alerts.count == 1)
 
         coordinator.setWindowActive(true)
+        #expect(coordinator.alerts.isEmpty)
         #expect(cedar.conversation(for: dmElena)?.unreadCount == 0)
         #expect(cedar.conversation(for: dmElena)?.lastReadMessageID == MessageID("bg-1"))
     }

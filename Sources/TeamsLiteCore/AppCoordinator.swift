@@ -81,6 +81,13 @@ public final class AppCoordinator {
                 guard !self.alerts.contains(where: { $0.messageKey == alert.messageKey }) else { return }
                 self.alerts.insert(alert, at: 0)
                 self.notificationDeliverer?.post(alert: alert)
+            },
+            onRead: { [weak self] chats in
+                self?.alerts.removeAll {
+                    $0.destination.accountID == profile.id &&
+                    $0.destination.sessionGeneration == nextGeneration &&
+                    chats.contains($0.destination.chatID)
+                }
             }
         )
 
@@ -358,6 +365,7 @@ public final class AppCoordinator {
     // MARK: - Local search
 
     private func searchWorkspaces(_ scope: MessageSearchScope) -> [AccountWorkspace] {
+        if scope == .currentChat { return [] }
         if scope == .allWorkspaces { return orderedWorkspaces.filter { !$0.isSignedOut } }
         guard let selectedWorkspace, !selectedWorkspace.isSignedOut else { return [] }
         return [selectedWorkspace]
@@ -369,6 +377,11 @@ public final class AppCoordinator {
         limit: Int = 60
     ) -> [MessageSearchResult] {
         guard limit > 0 else { return [] }
+        if scope == .currentChat {
+            guard let workspace = selectedWorkspace, workspace.activeSection.isChat,
+                  let chat = workspace.selectedConversation else { return [] }
+            return workspace.searchMessages(matching: query, in: chat.chatID, limit: limit)
+        }
         if scope == .currentWorkspace { return selectedWorkspace?.searchMessages(matching: query, limit: limit) ?? [] }
         let matches = orderedWorkspaces.flatMap { $0.searchMessages(matching: query, limit: limit) }
         return Array(matches.sorted(by: MessageSearchResult.newestFirst).prefix(limit))
@@ -380,6 +393,7 @@ public final class AppCoordinator {
         limit: Int = 60
     ) -> [MailSearchResult] {
         guard limit > 0 else { return [] }
+        if scope == .currentChat { return [] }
         if scope == .currentWorkspace { return selectedWorkspace?.searchMail(matching: query, limit: limit) ?? [] }
         let matches = orderedWorkspaces.flatMap { $0.searchMail(matching: query, limit: limit) }
         return Array(matches.sorted(by: MailSearchResult.newestFirst).prefix(limit))

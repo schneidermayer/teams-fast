@@ -11,12 +11,14 @@ enum BenchmarkRunner {
         let accounts: Int
         let conversations: Int
         let totalMessages: Int
+        let startupMs: Double?
         let firstRenderMs: Double
+        let switchCPUMs: Double
         let switchMedianMs: Double
         let switchP95Ms: Double
         let searchMs: Double
         let physicalFootprintMB: Double
-        let idleCPUPercent: Double
+        let idleCPUPercent: Double?
     }
 
     static func run(idleSeconds: Int) {
@@ -36,11 +38,10 @@ enum BenchmarkRunner {
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
 
-        let pair = DemoFixtures.makeBenchmarkPair()
         let single = mode == "single"
         let metrics = measureSession(
             label: single ? "1 account (Cedar)" : "2 accounts (Cedar + Harbor)",
-            seeds: single ? [pair.cedar] : [pair.cedar, pair.harbor],
+            seeds: DemoFixtures.makeBenchmarkSeeds(single: single),
             warmSwitches: 100,
             idleSeconds: idleSeconds
         )
@@ -63,6 +64,9 @@ enum BenchmarkRunner {
         process.standardError = FileHandle.standardError
 
         do {
+            process.environment = ProcessInfo.processInfo.environment.merging(
+                ["TEAMS_LITE_BENCH_START": String(ProcessInfo.processInfo.systemUptime)]
+            ) { _, start in start }
             try process.run()
             process.waitUntilExit()
         } catch {
@@ -105,6 +109,9 @@ enum BenchmarkRunner {
         }
 
         let firstRenderMs = durationMs(clock.now - start)
+        let uptime = ProcessInfo.processInfo.systemUptime
+        let startupMs = ProcessInfo.processInfo.environment["TEAMS_LITE_BENCH_START"]
+            .flatMap(Double.init).map { (uptime - $0) * 1000 }
 
         let targets = coordinator.orderedWorkspaces.flatMap { workspace in
             workspace.conversations.map { (workspace, $0.chatID) }
@@ -122,6 +129,7 @@ enum BenchmarkRunner {
 
         var switchSamplesMs: [Double] = []
         switchSamplesMs.reserveCapacity(warmSwitches)
+        let cpuBeforeSwitches = processCPUTimeSeconds()
         for step in 0..<warmSwitches {
             autoreleasepool {
                 let target = targets[(step * 7 + 3) % targets.count]
@@ -131,6 +139,7 @@ enum BenchmarkRunner {
             }
         }
 
+        let switchCPUMs = (processCPUTimeSeconds() - cpuBeforeSwitches) * 1000 / Double(warmSwitches)
         switchSamplesMs.sort()
         let medianMs = percentile(switchSamplesMs, p: 0.50)
         let p95Ms = percentile(switchSamplesMs, p: 0.95)
@@ -139,11 +148,10 @@ enum BenchmarkRunner {
         _ = coordinator.searchMessages(matching: "isolated workspace", scope: .allWorkspaces, limit: 60)
         let searchMs = durationMs(clock.now - searchStart)
 
-        // Let pending autoreleases drain before measuring memory.
-        RunLoop.main.run(until: Date())
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
         let footprintMB = currentPhysicalFootprintMB()
 
-        let idleCPUPercent: Double
+        let idleCPUPercent: Double?
         if idleSeconds > 0 {
             let cpuStart = processCPUTimeSeconds()
             let wallStart = clock.now
@@ -152,7 +160,7 @@ enum BenchmarkRunner {
             let cpuElapsed = max(0, processCPUTimeSeconds() - cpuStart)
             idleCPUPercent = wallElapsed > 0 ? (cpuElapsed / wallElapsed) * 100.0 : 0
         } else {
-            idleCPUPercent = 0
+            idleCPUPercent = nil
         }
 
         let totalConversations = seeds.reduce(0) { $0 + $1.conversations.count }
@@ -170,7 +178,9 @@ enum BenchmarkRunner {
             accounts: seeds.count,
             conversations: totalConversations,
             totalMessages: totalMessages,
+            startupMs: startupMs,
             firstRenderMs: firstRenderMs,
+            switchCPUMs: switchCPUMs,
             switchMedianMs: medianMs,
             switchP95Ms: p95Ms,
             searchMs: searchMs,
@@ -220,10 +230,10 @@ enum BenchmarkRunner {
         return String(decoding: bytes, as: UTF8.self)
     }
 
-    private static func gitCommitShortSHA() -> String {
+    private static func revision() -> String {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        process.arguments = ["rev-parse", "--short", "HEAD"]
+        process.arguments = ["describe", "--always", "--dirty", "--tags"]
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
@@ -247,23 +257,29 @@ enum BenchmarkRunner {
         let cpu = sysctlString("machdep.cpu.brand_string")
         let ramGB = Double(ProcessInfo.processInfo.physicalMemory) / (1024.0 * 1024.0 * 1024.0)
         let osVersion = ProcessInfo.processInfo.operatingSystemVersionString
-        let commit = gitCommitShortSHA()
+        let commit = revision()
 
         print("teams-lite Offline Benchmark (isolated processes)")
         print("==============================================")
-        print("Commit:  \(commit)")
+        print("Build:   \(commit)")
         print("Machine: \(cpu), \(String(format: "%.0f", ramGB)) GB RAM")
         print("macOS:   \(osVersion)")
         print("Idle window: \(idleSeconds)s, Warm switches: 100")
         print("")
         for m in [oneSession, twoSessions] {
             print("\(m.label) — \(m.conversations) conversations, \(m.totalMessages) messages")
-            print("  First rendered chat: \(String(format: "%.2f", m.firstRenderMs)) ms")
+            if let startup = m.startupMs {
+                print("  Launch to layout:    \(String(format: "%.2f", startup)) ms")
+            }
+            print("  First chat layout:   \(String(format: "%.2f", m.firstRenderMs)) ms")
             print("  Warm switch median:  \(String(format: "%.2f", m.switchMedianMs)) ms")
             print("  Warm switch p95:     \(String(format: "%.2f", m.switchP95Ms)) ms")
+            print("  CPU per switch:      \(String(format: "%.2f", m.switchCPUMs)) ms")
             print("  Local search (all):  \(String(format: "%.2f", m.searchMs)) ms")
-            print("  Physical footprint:  \(String(format: "%.1f", m.physicalFootprintMB)) MB")
-            print("  Idle CPU (\(idleSeconds)s):       \(String(format: "%.2f", m.idleCPUPercent))%")
+            print("  Physical footprint:  \(String(format: "%.1f", m.physicalFootprintMB)) MiB")
+            if let cpu = m.idleCPUPercent {
+                print("  Idle CPU (\(idleSeconds)s):       \(String(format: "%.2f", cpu))%")
+            }
             print("")
         }
     }

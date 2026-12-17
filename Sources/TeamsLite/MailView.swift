@@ -5,6 +5,7 @@ struct MailView: View {
     @Bindable var workspace: AccountWorkspace
 
     @State private var composeDraft: IdentifiedDraft?
+    @State private var confirmRead = false
 
     var body: some View {
         if !workspace.supportsMail {
@@ -41,7 +42,23 @@ struct MailView: View {
                 Text("Mail")
                     .font(.system(size: 16, weight: .bold))
                 Spacer()
-                if workspace.isLoadingMail { ProgressView().controlSize(.small) }
+                if workspace.isLoadingMail || workspace.isMarkingMailRead { ProgressView().controlSize(.small) }
+                if workspace.canEditMail {
+                    let unread = workspace.unreadMailIDs
+                    let folder = workspace.selectedMailFolderID
+                    Button("Read all", systemImage: "checkmark.circle") { confirmRead = true }
+                        .buttonStyle(.plain).foregroundStyle(TeamsPalette.brand)
+                        .disabled(unread.isEmpty || workspace.isMarkingMailRead || workspace.isLoadingMailFolder)
+                        .help("Mark all loaded mail in this folder as read")
+                        .alert("Mark \(unread.count) messages as read?", isPresented: $confirmRead) {
+                            Button("Mark as read") {
+                                Task { await workspace.markMailRead(unread, in: folder) }
+                            }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text("All loaded mail in \(workspace.selectedMailFolder?.displayName ?? "this folder") · \(workspace.profile.displayName), including filtered messages.")
+                        }
+                }
                 Button {
                     composeDraft = IdentifiedDraft(draft: MailComposeDraft())
                 } label: {

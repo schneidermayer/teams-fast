@@ -273,7 +273,9 @@ extension TeamsNativeChatServiceTests {
                  "properties":{"emotions":[
                  {"key":"goodluck","mri":"8:orgid:cat"},{"key":"ill","mri":"8:orgid:ava"},
                  {"key":"1f44b_wavinghand","mri":"8:orgid:ava"},{"key":"clap-tone3","mri":"8:orgid:ben"}
-                ]}}]}
+                 ]}},{"id":"41","content":"Different alias","properties":{"emotions":[
+                 {"key":"hi","mri":"8:orgid:ava"}
+                 ]}}]}
                 """#, 200)
             }
             #expect(request.httpMethod == "DELETE")
@@ -284,7 +286,8 @@ extension TeamsNativeChatServiceTests {
         let profile = await service.profile
         let destination = Destination(accountID: profile.id, sessionGeneration: SessionGeneration(), chatID: ChatID("group"))
         let page = try await service.fetchMessages(for: destination, limit: 10)
-        let message = try #require(page.messages.first)
+        let fetched = try #require(page.messages.first { $0.messageID == MessageID("40") })
+        let message = try JSONDecoder().decode(ChatMessage.self, from: JSONEncoder().encode(fetched))
         #expect(message.body == "[Image]")
         #expect(message.reactions.map(\.emoji) == ["🍀", "🤒", "👋", "👏🏽"])
         let updated = try await service.toggleReaction(ToggleReactionCommand(

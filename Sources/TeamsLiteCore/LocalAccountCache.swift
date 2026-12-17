@@ -199,7 +199,6 @@ enum AccountFile {
         encoder.dateEncodingStrategy = .iso8601
         let data = try encoder.encode(value)
 
-        // Publish the replacement only after setting its permissions.
         let temp = directory.appendingPathComponent("\(UUID().uuidString).tmp")
         try data.write(to: temp, options: .withoutOverwriting)
         do {

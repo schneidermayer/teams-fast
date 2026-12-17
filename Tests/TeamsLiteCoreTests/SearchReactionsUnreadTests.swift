@@ -4,6 +4,39 @@ import Testing
 
 @Suite("Local Search, Reactions, Unread Navigation, and Reading Position")
 struct SearchReactionsUnreadTests {
+    @Test("Chat search follows the selected account and excludes other conversations")
+    @MainActor
+    func searchThisChat() async throws {
+        let (app, _) = AppCoordinator.makeDemoCoordinator(sameTenant: true)
+        await app.loadAll()
+        let cedar = try #require(app.selectedWorkspace)
+        #expect(app.searchMessages(matching: "Escape focus restore", scope: .currentChat).isEmpty)
+        cedar.selectConversation(ChatID("general"))
+        let results = app.searchMessages(matching: "Escape focus restore", scope: .currentChat)
+        #expect(results.count == 1)
+        #expect(results.first?.id.conversationKey == cedar.selectedConversation?.key)
+        #expect(app.searchMail(matching: "Elena", scope: .currentChat).isEmpty)
+        #expect(app.searchCalendar(matching: "Elena", scope: .currentChat).isEmpty)
+        cedar.showSection(.mail)
+        #expect(app.searchMessages(matching: "Escape focus restore", scope: .currentChat).isEmpty)
+        app.selectAccount(at: 1)
+        app.selectedWorkspace?.selectConversation(ChatID("general"))
+        #expect(app.searchMessages(matching: "Escape focus restore", scope: .currentChat).isEmpty)
+    }
+
+    @Test("Bounded search returns the newest matches across chats and accounts")
+    @MainActor
+    func searchLimit() async {
+        let pair = DemoFixtures.makeBenchmarkPair(conversationsPerAccount: 8, messagesPerConversation: 30)
+        let (app, _) = AppCoordinator.makeCoordinator(from: [pair.cedar, pair.harbor])
+        await app.loadAll()
+        let all = app.searchMessages(matching: "isolated", scope: .allWorkspaces, limit: .max)
+        #expect(all.count == 480)
+        for limit in [1, 5, 60] {
+            #expect(app.searchMessages(matching: "isolated", scope: .allWorkspaces, limit: limit) == Array(all.prefix(limit)))
+        }
+    }
+
     @Test("Current-workspace search stays isolated; all-workspace search labels both accounts and jumps to thread reply")
     @MainActor
     func localSearchIsolationAndThreadJump() async throws {
@@ -100,6 +133,48 @@ struct SearchReactionsUnreadTests {
         let cedarM1AfterFail = try #require(cedar.messages(for: general).first(where: { $0.messageID == m1 }))
         #expect(!cedarM1AfterFail.reactions.contains(where: { $0.emoji == "❤️" }))
         #expect(cedar.lastErrorMessage == "Reaction failed")
+    }
+
+    @Test("Rapid reactions preserve other users, other emoji and thread metadata")
+    @MainActor
+    func rapidReactions() async throws {
+        let (coordinator, services) = AppCoordinator.makeDemoCoordinator()
+        await coordinator.loadAll()
+        let workspace = try #require(coordinator.selectedWorkspace)
+        let service = try #require(services[workspace.accountID])
+        let chat = ChatID("general")
+        let id = MessageID("m1-r1")
+        workspace.selectConversation(chat)
+        let before = workspace.timelineSnapshot(for: chat)
+        let index = try #require(before.rowIndexByMessageID[id])
+        let key = before.rows[index].id
+        let peer = ReactionReactor(userID: UserID("other"), displayName: "Other")
+        await service.suspendNextSend()
+        let first = try #require(workspace.toggleReaction(emoji: "❤️", on: id, in: chat))
+        await service.waitUntilSendSuspended()
+        await workspace.refresh()
+        #expect(workspace.timelineSnapshot(for: chat).rows[index].message.hasReaction("❤️", from: workspace.profile.userID))
+        let second = try #require(workspace.toggleReaction(emoji: "👏", on: id, in: chat))
+        let undo = try #require(workspace.toggleReaction(emoji: "❤️", on: id, in: chat))
+        workspace.handleEvent(ChatEvent(
+            eventID: EventID("remote"), accountID: key.accountID,
+            sessionGeneration: workspace.sessionGeneration, chatID: chat,
+            payload: .reactionUpdated(messageKey: key, emoji: "👏", reactor: peer, isAdded: true)
+        ))
+        let optimistic = workspace.timelineSnapshot(for: chat)
+        #expect(optimistic.rows[index].message.reactions.map(\.count) == [2])
+        await service.resumeSuspendedSend()
+        #expect(await first.value)
+        #expect(await second.value)
+        #expect(await undo.value)
+        #expect(workspace.timelineSnapshot(for: chat) == optimistic)
+        #expect(optimistic.rows[index].isReply)
+        #expect(optimistic.rows.first?.meetingURL == before.rows.first?.meetingURL)
+        let page = try await service.fetchMessages(for: Destination(
+            accountID: key.accountID, sessionGeneration: workspace.sessionGeneration, chatID: chat
+        ), limit: 20)
+        let server = try #require(page.messages.first { $0.key == key })
+        #expect(server.reactions.map(\.emoji) == ["👏"])
     }
 
     @Test("Incoming reaction events deduplicate and reject stale session generations")

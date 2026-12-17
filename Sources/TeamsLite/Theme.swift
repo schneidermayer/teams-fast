@@ -39,6 +39,12 @@ enum TeamsPalette {
     )
     static let presenceOnlineNS = NSColor(red: 0.075, green: 0.631, blue: 0.055, alpha: 1)
 
+    static func avatarTint(_ name: String) -> NSColor {
+        let colors: [NSColor] = [.systemIndigo, .systemTeal, .systemPurple, .systemPink, .systemBrown, .systemBlue, brandNS]
+        let tint = colors[name.utf8.reduce(0) { $0 + Int($1) } % colors.count]
+        return tint.blended(withFraction: 0.25, of: .labelColor) ?? tint
+    }
+
     static var brand: Color { Color(nsColor: brandNS) }
     static var brandTint: Color { Color(nsColor: brandTintNS) }
     static var chrome: Color { Color(nsColor: chromeNS) }
@@ -66,11 +72,11 @@ extension WorkspaceSection {
     var symbolName: String {
         switch self {
         case .activity: "bell"
-        case .chat: "clock"
+        case .chat: "bubble.left.and.bubble.right"
         case .direct: "person"
         case .groups: "person.2"
         case .meetings: "video"
-        case .channels: "number.square"
+        case .channels: "person.3"
         case .calendar: "calendar"
         case .mail: "envelope"
         case .calls: "phone"
@@ -135,10 +141,6 @@ enum FocusTarget: Hashable {
     case messageSearch
 }
 
-enum ReactionPalette {
-    static let quickEmojis: [String] = ["👍", "❤️", "😂", "😮", "😢", "😠", "👏", "🎉", "👀", "🚀", "🙏"]
-}
-
 func initials(for name: String) -> String {
     let parts = name.split(whereSeparator: { $0.isWhitespace || $0 == "#" })
     let chars = parts.prefix(2).compactMap(\.first)
@@ -179,6 +181,44 @@ struct CountBadge: View {
     }
 }
 
+private struct PresenceBadge: View {
+    let status: UserPresence
+    let size: CGFloat
+
+    private var symbol: String {
+        switch status {
+        case .available: "checkmark.circle.fill"
+        case .busy: "circle.fill"
+        case .doNotDisturb: "minus.circle.fill"
+        case .away, .beRightBack: "clock.fill"
+        case .offline, .unknown: "xmark.circle"
+        }
+    }
+
+    private var tint: Color {
+        switch status {
+        case .available: TeamsPalette.presenceOnline
+        case .busy, .doNotDisturb: .red
+        case .away, .beRightBack: .orange
+        case .offline, .unknown: .gray
+        }
+    }
+
+    var body: some View {
+        if status != .unknown {
+            Image(systemName: symbol)
+                .resizable().scaledToFit()
+                .foregroundStyle(tint)
+                .frame(width: size, height: size)
+                .background(.white, in: Circle())
+                .padding(1.5)
+                .background(TeamsPalette.card, in: Circle())
+                .offset(x: 2, y: 2)
+                .help(status.title)
+        }
+    }
+}
+
 struct ProfileAvatar: View {
     let workspace: AccountWorkspace
     let userID: UserID?
@@ -192,7 +232,13 @@ struct ProfileAvatar: View {
                 Image(nsImage: image).resizable().scaledToFill()
                     .frame(width: size, height: size).clipShape(Circle())
             } else {
-                AvatarBadgeView(name: name, size: size, tint: workspace.profile.badgeTone.color)
+                AvatarBadgeView(name: name, size: size, tint: userID == workspace.profile.userID
+                                ? workspace.profile.badgeTone.color : Color(nsColor: TeamsPalette.avatarTint(name)))
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if let userID {
+                PresenceBadge(status: workspace.presence(for: userID), size: max(10, size * 0.37))
             }
         }
         .task(id: workspace.canLoadPhotos ? userID : nil) {

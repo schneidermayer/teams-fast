@@ -8,6 +8,8 @@ struct BenchmarkFixtureTests {
         let first = DemoFixtures.makeBenchmarkPair(conversationsPerAccount: 12, messagesPerConversation: 60)
         let second = DemoFixtures.makeBenchmarkPair(conversationsPerAccount: 12, messagesPerConversation: 60)
 
+        let single = DemoFixtures.makeBenchmarkSeeds(single: true, conversationsPerAccount: 12, messagesPerConversation: 60)
+        #expect(single == [first.cedar])
         #expect(first.cedar == second.cedar)
         #expect(first.harbor == second.harbor)
         #expect(first.cedar.conversations.count == 12)

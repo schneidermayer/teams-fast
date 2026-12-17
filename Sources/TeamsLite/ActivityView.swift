@@ -15,12 +15,16 @@ struct ActivityView: View {
 
         VStack(spacing: 0) {
             HStack {
-                Text("Feed")
+                Text("Activity")
                     .font(.system(size: 16, weight: .bold))
-                Spacer()
-                Text("\(workspace.profile.displayName) · \(workspace.profile.tenantName)")
+                Text(workspace.profile.displayName)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                Spacer()
+                Button("Read all chats and channels", systemImage: "checkmark.circle") {
+                    workspace.markAllRead()
+                }
+                .disabled(!workspace.hasUnreadConversations)
             }
             .padding(.horizontal, 18)
             .frame(height: 50)
@@ -68,7 +72,7 @@ struct ActivityView: View {
                         }
 
                         if !unreadChats.isEmpty {
-                            sectionHeader("Unread Chats")
+                            sectionHeader("Unread chats and channels")
                             ForEach(unreadChats) { conv in
                                 activityCard(
                                     icon: conv.kind.symbolName,
@@ -87,7 +91,7 @@ struct ActivityView: View {
                         }
 
                         if !unreadMails.isEmpty {
-                            sectionHeader("Unread Company Mail")
+                            sectionHeader("Unread mail")
                             ForEach(unreadMails) { mail in
                                 activityCard(
                                     icon: "envelope.badge.fill",

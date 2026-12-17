@@ -38,6 +38,17 @@ public struct ToggleReactionCommand: Equatable, Sendable {
         self.reactor = reactor
         self.snapshot = snapshot
     }
+
+    func validatedKey(for profile: AccountProfile) throws -> MessageKey {
+        let key = MessageKey(accountID: profile.id, chatID: destination.chatID, messageID: messageID)
+        guard destination.accountID == profile.id, reactor.userID == profile.userID,
+              destination.targetMessageID == nil || destination.targetMessageID == messageID,
+              snapshot == nil || snapshot?.key == key,
+              snapshot == nil || destination.threadRootMessageID == nil || destination.threadRootMessageID == snapshot?.parentMessageID else {
+            throw ChatServiceError.unavailable("Reaction does not match this account and message.")
+        }
+        return key
+    }
 }
 
 public enum ChatEventPayload: Equatable, Sendable {

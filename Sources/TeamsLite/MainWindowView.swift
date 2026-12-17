@@ -23,8 +23,12 @@ struct MainWindowView: View {
                     Divider()
 
                     if let workspace = coordinator.selectedWorkspace {
+                        let monitor = coordinator.isWindowActive && workspace.canMonitorPresence
                         sectionContent(for: workspace)
-                            .id(ObjectIdentifier(workspace))
+                            .task(id: monitor ? ObjectIdentifier(workspace) : nil) {
+                                if monitor { await workspace.monitorPresence() }
+                            }
+                            .id(workspace.activeSection.isChat ? nil : ObjectIdentifier(workspace))
                     } else {
                         ContentUnavailableView(
                             "No Active Workspace",
@@ -90,7 +94,8 @@ struct MainWindowView: View {
                     workspace: workspace,
                     focusedTarget: $focusedTarget
                 )
-                .frame(width: 322)
+                .id(ObjectIdentifier(workspace))
+                .frame(width: 306)
 
                 Divider()
 
@@ -100,7 +105,7 @@ struct MainWindowView: View {
                     focusedTarget: $focusedTarget
                 )
             }
-            .task(id: coordinator.isWindowActive) {
+            .task(id: coordinator.isWindowActive ? ObjectIdentifier(workspace) : nil) {
                 if coordinator.isWindowActive { await workspace.refreshChatsIfStale() }
             }
         case .calendar:

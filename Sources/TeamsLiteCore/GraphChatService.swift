@@ -42,15 +42,20 @@ public struct GraphClientConfiguration: Equatable, Sendable, Codable {
         self.baseURL = baseURL
     }
 
-    // Graph enforces the delegated permissions behind .default.
-    private func allowsWrite(_ permission: String) -> Bool {
-        allowSend && (usesNativeTeamsChat || scopes.contains {
+    private func allows(_ permission: String) -> Bool {
+        usesNativeTeamsChat || scopes.contains {
             $0.lowercased() == "https://graph.microsoft.com/.default" ||
                 $0.split(separator: "/").last?.lowercased() == permission.lowercased()
-        })
+        }
     }
 
+    private func allowsWrite(_ permission: String) -> Bool { allowSend && allows(permission) }
+    var canReadPresence: Bool { allows("Presence.Read.All") }
+    var canReadOwnPresence: Bool { canReadPresence || allows("Presence.Read") || allows("Presence.ReadWrite") }
+    public var canKeepGreen: Bool { allowsWrite("Presence.ReadWrite") }
+
     public var canSendChatMessages: Bool { allowsWrite("ChatMessage.Send") || allowsWrite("Chat.ReadWrite") }
+    var canMarkChatRead: Bool { allowsWrite("Chat.ReadWrite") }
     public var canEditCalendar: Bool { includeCalendar && allowsWrite("Calendars.ReadWrite") }
     public var canEditMail: Bool { includeMail && allowsWrite("Mail.ReadWrite") }
     public var canSendMail: Bool { includeMail && allowsWrite("Mail.Send") }
@@ -188,7 +193,7 @@ public actor GraphChatService: ChatService {
             let chats = try await nativeChat.listConversations(accountID: accountID, sessionGeneration: sessionGeneration)
             return await resolveDirectChats(chats)
         }
-        let url = try endpoint(["me", "chats"], query: [("$top", "50"), ("$expand", "members")])
+        let url = try endpoint(["me", "chats"], query: [("$top", "50"), ("$expand", "members,lastMessagePreview")])
         let chats = try await listAll(GraphChatDTO.self, url: url)
         let now = Date()
         var seen = Set<String>()
@@ -211,10 +216,14 @@ public actor GraphChatService: ChatService {
                 title = names.isEmpty ? "Group Chat" : Conversation.groupTitle(names)
             }
 
-            let updatedDate = Self.parseISO8601(dto.lastUpdatedDateTime)
+            let last = dto.lastMessagePreview
+            let updatedDate = Self.parseISO8601(last?.createdDateTime) ?? Self.parseISO8601(dto.lastUpdatedDateTime)
             let activityDate = updatedDate ?? Self.parseISO8601(dto.createdDateTime) ?? now
+            let mine = isCurrentUser(last?.from?.user?.id)
+            let visible = last?.isDeleted != true && last?.messageType?.lowercased() != "systemeventmessage"
             let unreadCount: Int
-            if let updatedDate, let lastRead = Self.parseISO8601(dto.viewpoint?.lastMessageReadDateTime), updatedDate > lastRead {
+            if visible, !mine, let updatedDate,
+               let lastRead = Self.parseISO8601(dto.viewpoint?.lastMessageReadDateTime), updatedDate > lastRead {
                 unreadCount = 1
             } else {
                 unreadCount = 0
@@ -229,6 +238,7 @@ public actor GraphChatService: ChatService {
                 lastActivityAt: activityDate,
                 unreadCount: unreadCount,
                 peerID: kind == .direct ? others.first?.userId.map(UserID.init) : nil,
+                preview: visible ? last?.preview(mine: mine, group: kind == .group) : nil,
                 callRecipients: others.compactMap(\.email)
             )
         }
@@ -260,6 +270,50 @@ public actor GraphChatService: ChatService {
             if let address = peer.userPrincipalName ?? peer.mail { resolved.callRecipients = [address] }
             return resolved
         }
+    }
+
+    func setKeepGreen(_ enabled: Bool, accountID: AccountID) async throws {
+        try verifyAccount(accountID)
+        guard configuration.canKeepGreen else {
+            throw ChatServiceError.readOnlyMode("Keep green needs Presence.ReadWrite permission.")
+        }
+        let url = try endpoint(["users", profile.userID.rawValue, "presence", enabled ? "setPresence" : "clearPresence"])
+        var body = ["sessionId": configuration.clientID]
+        if enabled {
+            body["availability"] = "Available"
+            body["activity"] = "Available"
+            body["expirationDuration"] = "PT5M"
+        }
+        _ = try await sendRequest("POST", url: url, body: body, allowNotFound: !enabled)
+    }
+
+    func presence(accountID: AccountID, userIDs: [UserID]) async throws -> [UserID: UserPresence] {
+        try verifyAccount(accountID)
+        struct Entry: Decodable {
+            let id: String
+            let availability: String?
+        }
+        if !configuration.canReadPresence {
+            guard configuration.canReadOwnPresence, userIDs.contains(profile.userID) else { return [:] }
+            let data = try await sendRequest("GET", url: endpoint(["me", "presence"]))
+            let entry = try decode(Entry.self, from: data)
+            guard isCurrentUser(entry.id) else { return [:] }
+            return [UserID(entry.id.lowercased()): UserPresence(availability: entry.availability)]
+        }
+        let ids = Set(userIDs.lazy.map { $0.rawValue.lowercased() }.filter { UUID(uuidString: $0) != nil })
+        let url = try endpoint(["communications", "getPresencesByUserId"])
+        var result = [UserID: UserPresence]()
+        let ordered = ids.sorted()
+        for start in stride(from: 0, to: ordered.count, by: 650) {
+            try Task.checkCancellation()
+            let body = ["ids": Array(ordered[start...].prefix(650))]
+            let data = try await sendRequest("POST", url: url, body: body)
+            for entry in try decode(GraphListResponse<Entry>.self, from: data).value {
+                let id = entry.id.lowercased()
+                if ids.contains(id) { result[UserID(id)] = UserPresence(availability: entry.availability) }
+            }
+        }
+        return result
     }
 
     enum PhotoID: Hashable, Sendable {
@@ -339,7 +393,6 @@ public actor GraphChatService: ChatService {
             do {
                 channels = try await listAll(GraphChannelDTO.self, url: url)
             } catch let error as ChatServiceError {
-                // Skip inaccessible teams, but stop on rate limits.
                 guard case .unavailable = error else { throw error }
                 teamError = teamError ?? error
                 continue
@@ -477,6 +530,16 @@ public actor GraphChatService: ChatService {
         return message
     }
 
+    func markChatRead(_ destination: Destination) async throws {
+        try verifyAccount(destination.accountID)
+        guard configuration.canMarkChatRead, !Self.isChannel(destination.chatID) else {
+            throw ChatServiceError.readOnlyMode("Syncing chat read state requires Chat.ReadWrite.")
+        }
+        let url = try endpoint(["chats", destination.chatID.rawValue, "markChatReadForUser"])
+        let user = ["id": profile.userID.rawValue, "tenantId": profile.tenantID.rawValue]
+        _ = try await sendRequest("POST", url: url, body: ["user": user])
+    }
+
     private func requireMessagingPermission(for chatID: ChatID) throws {
         if Self.isChannel(chatID) {
             guard configuration.canSendChannelMessages else {
@@ -526,14 +589,7 @@ public actor GraphChatService: ChatService {
             return try await nativeChat.toggleReaction(command)
         }
         try requireMessagingPermission(for: destination.chatID)
-        let key = MessageKey(accountID: profile.id, chatID: destination.chatID, messageID: command.messageID)
-        guard command.reactor.userID == profile.userID,
-              destination.targetMessageID == nil || destination.targetMessageID == command.messageID,
-              command.snapshot == nil || command.snapshot?.key == key
-        else {
-            throw ChatServiceError.unavailable("Reaction does not match this account and message.")
-        }
-
+        let key = try command.validatedKey(for: profile)
         let root = command.snapshot?.parentMessageID ?? destination.threadRootMessageID
         let path = try messagesPath(destination.chatID, replyingTo: root) + [command.messageID.rawValue]
         var message: ChatMessage
@@ -746,7 +802,6 @@ public actor GraphChatService: ChatService {
         )
         if let replyID = command.replyToMessageID {
             let url = try endpoint(["me", "messages", replyID.rawValue, "reply"])
-            // Preserve subject and recipient edits on replies.
             _ = try await sendRequest("POST", url: url, body: ["message": message])
         } else {
             let url = try endpoint(["me", "sendMail"])
@@ -793,7 +848,8 @@ public actor GraphChatService: ChatService {
         _ method: String,
         url: URL,
         body: (any Encodable)? = nil,
-        headers: [String: String] = [:]
+        headers: [String: String] = [:],
+        allowNotFound: Bool = false
     ) async throws -> Data {
         let token = try await tokenProvider.accessToken(for: profile.id)
         try Task.checkCancellation()
@@ -814,6 +870,7 @@ public actor GraphChatService: ChatService {
         }
 
         let (data, httpResponse) = try await transport.send(request)
+        if allowNotFound && httpResponse.statusCode == 404 { return data }
         try validateHTTPResponse(httpResponse, body: data)
         return data
     }
@@ -1074,6 +1131,23 @@ private struct GraphChatDTO: Decodable {
     let lastUpdatedDateTime: String?
     let members: [GraphChatMemberDTO]?
     let viewpoint: GraphChatViewpointDTO?
+    let lastMessagePreview: GraphChatPreviewDTO?
+}
+
+private struct GraphChatPreviewDTO: Decodable {
+    let createdDateTime: String?
+    let messageType: String?
+    let isDeleted: Bool?
+    let from: GraphFromDTO?
+    let body: GraphMessageBodyDTO?
+
+    func preview(mine: Bool, group: Bool) -> String? {
+        guard let content = body?.content else { return nil }
+        let text = body?.contentType?.lowercased() == "html" ? GraphChatService.stripHTML(content, chat: true) : content
+        guard !text.isEmpty else { return nil }
+        let author = mine ? "You" : (group ? from?.user?.displayName : nil)
+        return (author.map { "\($0): " } ?? "") + text.prefix(160).replacingOccurrences(of: "\n", with: " ")
+    }
 }
 
 private struct GraphChatMemberDTO: Decodable {

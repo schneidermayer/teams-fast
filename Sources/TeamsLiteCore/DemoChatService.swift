@@ -28,6 +28,7 @@ private actor AsyncGate {
 
 public actor DemoChatService: ChatService {
     public let profile: AccountProfile
+    let presence: [UserID: UserPresence]
     public nonisolated var supportsCalendar: Bool { true }
     public nonisolated var supportsMail: Bool { true }
 
@@ -57,6 +58,7 @@ public actor DemoChatService: ChatService {
 
     public init(seed: AccountSeed) {
         self.profile = seed.profile
+        self.presence = seed.presence
         self.conversations = Dictionary(seed.conversations.map { ($0.chatID, $0) }, uniquingKeysWith: { _, last in last })
         self.conversationOrder = seed.conversations.map(\.chatID)
         self.messagesByChat = seed.messagesByChat
@@ -133,13 +135,16 @@ public actor DemoChatService: ChatService {
     }
 
     public func toggleReaction(_ command: ToggleReactionCommand) async throws -> ChatMessage {
+        let chatID = command.destination.chatID
+        let key = try command.validatedKey(for: profile)
+        await sendGate.pauseIfArmed()
+        try Task.checkCancellation()
         try checkAvailability()
         if let reason = failNextReactionReason {
             failNextReactionReason = nil
             throw ChatServiceError.sendFailed(reason)
         }
-        let chatID = command.destination.chatID
-        guard let index = messagesByChat[chatID]?.firstIndex(where: { $0.messageID == command.messageID }),
+        guard let index = messagesByChat[chatID]?.firstIndex(where: { $0.key == key }),
               var message = messagesByChat[chatID]?[index]
         else {
             throw ChatServiceError.messageNotFound(command.messageID)
@@ -473,7 +478,7 @@ public actor DemoChatService: ChatService {
         let index = nextSyntheticIncomingCounter
         nextSyntheticIncomingCounter += 1
         let samples: [(sender: String, body: String)] = [
-            ("Nora Lindholm", "Updated the offline handoff notes in #general — ready for a quick review."),
+            ("Nora Lindholm", "The dock schedule is ready for review."),
             ("Kenji Sato", "Build #418 passed smoke checks. Dropping the summary in this channel."),
             ("Priya Nair", "Can we confirm the release checklist before 14:00?"),
         ]

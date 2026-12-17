@@ -7,6 +7,7 @@ public struct AccountSeed: Equatable, Sendable {
     public let calendarEvents: [CalendarEvent]
     public let mailFolders: [MailFolder]
     public let mailMessages: [MailMessage]
+    public let presence: [UserID: UserPresence]
 
     public init(
         profile: AccountProfile,
@@ -14,7 +15,8 @@ public struct AccountSeed: Equatable, Sendable {
         messagesByChat: [ChatID: [ChatMessage]],
         calendarEvents: [CalendarEvent] = [],
         mailFolders: [MailFolder] = [],
-        mailMessages: [MailMessage] = []
+        mailMessages: [MailMessage] = [],
+        presence: [UserID: UserPresence] = [:]
     ) {
         self.profile = profile
         self.conversations = conversations
@@ -22,6 +24,7 @@ public struct AccountSeed: Equatable, Sendable {
         self.calendarEvents = calendarEvents
         self.mailFolders = mailFolders
         self.mailMessages = mailMessages
+        self.presence = presence
     }
 }
 
@@ -64,6 +67,14 @@ public enum DemoFixtures {
         conversationsPerAccount: Int = 24,
         messagesPerConversation: Int = 120
     ) -> (cedar: AccountSeed, harbor: AccountSeed) {
+        let seeds = makeBenchmarkSeeds(single: false, conversationsPerAccount: conversationsPerAccount,
+                                       messagesPerConversation: messagesPerConversation)
+        return (seeds[0], seeds[1])
+    }
+
+    public static func makeBenchmarkSeeds(
+        single: Bool, conversationsPerAccount: Int = 24, messagesPerConversation: Int = 120
+    ) -> [AccountSeed] {
         let cedarProfile = AccountProfile(
             id: AccountID("acct-bench-cedar"),
             displayName: "Cedar",
@@ -85,18 +96,10 @@ public enum DemoFixtures {
             badgeTone: .cobalt
         )
 
-        return (
-            cedar: makeSyntheticSeed(
-                profile: cedarProfile,
-                conversationCount: conversationsPerAccount,
-                messagesPerConversation: messagesPerConversation
-            ),
-            harbor: makeSyntheticSeed(
-                profile: harborProfile,
-                conversationCount: conversationsPerAccount,
-                messagesPerConversation: messagesPerConversation
-            )
-        )
+        return [cedarProfile, harborProfile].prefix(single ? 1 : 2).map {
+            makeSyntheticSeed(profile: $0, conversationCount: conversationsPerAccount,
+                              messagesPerConversation: messagesPerConversation)
+        }
     }
 
     private static func makeCedarSeed(profile: AccountProfile) -> AccountSeed {
@@ -109,43 +112,43 @@ public enum DemoFixtures {
 
         let elenaMessages: [ChatMessage] = [
             msg(accountID, dmElena, "e1", "Elena Novak", false,
-                "Morning Mina — did the cold-start numbers settle after removing the extra layout pass?",
+                "Morning Mina! Do we have a room for the launch rehearsal?",
                 offsetMinutes: -92),
             msg(accountID, dmElena, "e2", profile.userDisplayName, true,
-                "Yes, first chat render is noticeably snappier now. I am checking warm switch latency next.",
+                "I booked Studio B for 11. We can use the big screen there.",
                 offsetMinutes: -86,
                 reactions: [
                     MessageReaction(emoji: "🚀", reactors: [ReactionReactor(userID: UserID("user-elena"), displayName: "Elena Novak")]),
                 ]),
             msg(accountID, dmElena, "e3", "Elena Novak", false,
-                "Great. Whenever you have a minute, check #general — I pinned the Q4 launch checklist there.",
+                "Perfect. I pinned the checklist in #general. Can you walk us through the new calendar?",
                 offsetMinutes: -45),
             msg(accountID, dmElena, "e4", profile.userDisplayName, true,
-                "Will jump over with ⌘K right after I finish this note.",
+                "Sure. I’ll show the work week and how to join a meeting.",
                 offsetMinutes: -41),
             msg(accountID, dmElena, "e5", "Elena Novak", false,
-                "No rush. Let me know if the thread view keeps your scroll spot when switching workspaces.",
+                "Thanks! Could you bring the display adapter too?",
                 offsetMinutes: -12),
         ]
 
         let releaseMessages: [ChatMessage] = [
             msg(accountID, grpRelease, "r1", "Tariq Haddad", false,
-                "All offline fixture tests are green on macOS 14+.",
+                "The Mac build is ready to try.",
                 offsetMinutes: -140),
             msg(accountID, grpRelease, "r2", "Mei Chen", false,
-                "Confirmed memory stays well below our initial budget during idle.",
+                "I checked the new calendar on my laptop. Looks good.",
                 offsetMinutes: -122),
             msg(accountID, grpRelease, "r3", profile.userDisplayName, true,
-                "Awesome. Let's keep the two-account fixture as a permanent regression check.",
+                "Thanks, Mei. I’ll update the release notes.",
                 offsetMinutes: -115),
             msg(accountID, grpRelease, "r4", "Elena Novak", false,
-                "Agreed — especially the colliding #general and m1 isolation case.",
+                "I’ll send the build to the pilot group after lunch.",
                 offsetMinutes: -50),
         ]
 
         let generalMessages: [ChatMessage] = [
             msg(accountID, chGeneral, "m1", "Elena Novak", false,
-                "[Cedar] Weekly engineering sync starts at 10:00 — Q4 launch checklist is pinned in this thread. Join: https://teams.microsoft.com/l/meetup-join/demo-q4-launch-sync",
+                "[Cedar] Launch rehearsal at 11 in Studio B. Join remotely here\nhttps://teams.microsoft.com/l/meetup-join/demo-q4-launch-sync",
                 offsetMinutes: -180,
                 reactions: [
                     MessageReaction(
@@ -163,29 +166,29 @@ public enum DemoFixtures {
                     ),
                 ]),
             msg(accountID, chGeneral, "m1-r1", "Tariq Haddad", false,
-                "I added the keyboard navigation verification items for ⌘K and Escape focus restore.",
+                "I’ll cover keyboard shortcuts and Escape focus restore.",
                 offsetMinutes: -165, parent: MessageID("m1")),
             msg(accountID, chGeneral, "m1-r2", "Mei Chen", false,
-                "@Mina Patel, the sidebar looks good at larger text sizes.",
+                "@Mina Patel, can we include the new calendar in the demo?",
                 offsetMinutes: -152, parent: MessageID("m1"),
                 mentions: [Mention(userID: profile.userID, displayName: profile.userDisplayName)]),
             msg(accountID, chGeneral, "m1-r3", profile.userDisplayName, true,
-                "Thanks both — I will run the release baseline right after standup.",
+                "Yes, I’ll show it right after the shortcuts.",
                 offsetMinutes: -130, parent: MessageID("m1")),
             msg(accountID, chGeneral, "m2", "Mei Chen", false,
-                "Reminder: keep all demo fixtures 100% fictional and offline.",
+                "Who can take notes for the design team?",
                 offsetMinutes: -60),
             msg(accountID, chGeneral, "m2-r1", "Tariq Haddad", false,
-                "Double-checked — zero network calls and fixed timestamps across all seeds.",
+                "I can. I’ll post them here afterwards.",
                 offsetMinutes: -48, parent: MessageID("m2")),
         ]
 
         let designMessages: [ChatMessage] = [
             msg(accountID, chDesign, "d1", "Mei Chen", false,
-                "Posted the compact sidebar spacing pass for direct chats, groups and channels.",
+                "The new sidebar mockups are ready for review.",
                 offsetMinutes: -210),
             msg(accountID, chDesign, "d1-r1", "Elena Novak", false,
-                "Love the subtle Draft badge — makes unfinished replies easy to spot.",
+                "The draft label is much easier to spot now.",
                 offsetMinutes: -190, parent: MessageID("d1")),
         ]
 
@@ -198,7 +201,8 @@ public enum DemoFixtures {
                 participants: ["Elena Novak", profile.userDisplayName],
                 lastActivityAt: baseDate.addingTimeInterval(-12 * 60),
                 unreadCount: 0,
-                lastReadMessageID: MessageID("e5")
+                lastReadMessageID: MessageID("e5"),
+                peerID: UserID("user-elena")
             ),
             Conversation(
                 key: ConversationKey(accountID: accountID, chatID: grpRelease),
@@ -253,7 +257,8 @@ public enum DemoFixtures {
             ],
             calendarEvents: makeCedarCalendar(profile: profile),
             mailFolders: makeDefaultMailFolders(accountID: accountID),
-            mailMessages: makeCedarMail(profile: profile)
+            mailMessages: makeCedarMail(profile: profile),
+            presence: [profile.userID: .available, UserID("user-elena"): .available]
         )
     }
 
@@ -314,7 +319,8 @@ public enum DemoFixtures {
                 participants: ["Sara Al-Mansoor", profile.userDisplayName],
                 lastActivityAt: baseDate.addingTimeInterval(-18 * 60),
                 unreadCount: 0,
-                lastReadMessageID: MessageID("s4")
+                lastReadMessageID: MessageID("s4"),
+                peerID: UserID("user-sara")
             ),
             Conversation(
                 key: ConversationKey(accountID: accountID, chatID: grpOps),
@@ -348,7 +354,8 @@ public enum DemoFixtures {
             ],
             calendarEvents: makeHarborCalendar(profile: profile),
             mailFolders: makeDefaultMailFolders(accountID: accountID),
-            mailMessages: makeHarborMail(profile: profile)
+            mailMessages: makeHarborMail(profile: profile),
+            presence: [profile.userID: .busy, UserID("user-sara"): .away]
         )
     }
 
@@ -467,7 +474,7 @@ public enum DemoFixtures {
                     CalendarAttendee(name: "Tariq Haddad", email: "tariq@northwind.example", status: .accepted),
                     CalendarAttendee(name: "Mei Chen", email: "mei@northwind.example", status: .tentative),
                 ],
-                bodyPreview: "Review Q4 launch checklist, macOS memory footprint numbers, and release sign-off.",
+                bodyPreview: "Rehearse the calendar demo and review the launch checklist.",
                 onlineMeetingURL: URL(string: "https://teams.microsoft.com/l/meetup-join/demo-q4-launch-sync"),
                 responseStatus: .accepted
             ),
@@ -563,13 +570,13 @@ public enum DemoFixtures {
             MailMessage(
                 key: MailMessageKey(accountID: id, messageID: MailMessageID("mail-1")),
                 folderID: .inbox,
-                subject: "[Cedar] Q4 Release Sign-Off & Benchmark Summary",
+                subject: "[Cedar] Launch checklist for review",
                 from: elena,
                 to: [mina],
                 cc: [mei],
                 receivedAt: m(-25),
-                bodyPreview: "Hi Mina, the release candidate passed all 41 isolation tests and stayed at 53 MB physical footprint...",
-                bodyText: "Hi Mina,\n\nThe release candidate passed all isolation tests and stayed at 53 MB physical footprint with both workspaces loaded.\n\nPlease reply with your sign-off before 14:00 so we can tag the build.\n\nBest,\nElena",
+                bodyPreview: "Hi Mina, I’ve attached the checklist for today’s rehearsal.",
+                bodyText: "Hi Mina,\n\nI’ve attached the checklist for today’s rehearsal. Please check the calendar section.\n\nCan you send your feedback by 14:00? I’ll share the final version with the pilot group.\n\nBest,\nElena",
                 isRead: false,
                 isFlagged: true,
                 hasAttachments: true,

@@ -4,6 +4,28 @@ import Testing
 
 @Suite("Mail")
 struct MailTests {
+    @Test("Read all mail stays in the selected account and folder and respects the confirmed IDs")
+    @MainActor
+    func markLoadedMailRead() async throws {
+        let (app, _) = AppCoordinator.makeDemoCoordinator(sameTenant: true)
+        await app.loadAll()
+        let cedar = try #require(app.selectedWorkspace)
+        let harbor = try #require(app.orderedWorkspaces.last)
+        let chatCount = cedar.totalUnreadCount
+        let inbox = cedar.selectedMailFolderID
+        let unread = cedar.unreadMailIDs
+        #expect(unread.count == 2)
+        cedar.selectMailFolder(.sent)
+        await cedar.markMailRead(unread, in: .sent)
+        #expect(cedar.totalUnreadMailCount == 2)
+        await cedar.markMailRead(unread, in: inbox)
+        #expect(cedar.totalUnreadMailCount == 0)
+        #expect(cedar.mailMessages(in: inbox).allSatisfy { $0.isRead })
+        #expect(cedar.totalUnreadCount == chatCount)
+        #expect(cedar.selectedMailFolderID == .sent)
+        #expect(harbor.totalUnreadMailCount == 1)
+    }
+
     @Test("Long links keep their full destination and sent mail can be found by recipient")
     func readableLinksAndRecipients() {
         let link = "https://example.org/?id=" + String(repeating: "x", count: 100)

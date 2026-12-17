@@ -22,8 +22,11 @@ struct CallsView: View {
                         ProfileAvatar(workspace: workspace, userID: chat.peerID, name: chat.title, size: 36)
                         VStack(alignment: .leading) {
                             Text(chat.title).fontWeight(.medium)
-                            if let address = chat.callRecipients?.first, chat.kind == .direct {
-                                Text(address).foregroundStyle(.secondary)
+                            let status = workspace.presence(for: chat)
+                            let details = [status == .unknown ? nil : status.title,
+                                           chat.kind == .direct ? chat.callRecipients?.first : nil].compactMap { $0 }
+                            if !details.isEmpty {
+                                Text(details.joined(separator: " · ")).foregroundStyle(.secondary)
                             }
                         }
                         Spacer()

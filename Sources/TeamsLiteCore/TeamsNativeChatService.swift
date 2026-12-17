@@ -18,7 +18,6 @@ public actor TeamsNativeChatService: ChatService {
     private var cachedSettings: Settings?
     private var history: [ChatID: MessageHistoryCursor] = [:]
     private var kindsByChat: [ChatID: ConversationKind] = [:]
-    private var reactionKeys: [String: String] = [:]
     private var rosters: [ChatID: [UserID]] = [:]
     private var memberNames: [UserID: String] = [:]
 
@@ -226,12 +225,7 @@ public actor TeamsNativeChatService: ChatService {
     public func toggleReaction(_ command: ToggleReactionCommand) async throws -> ChatMessage {
         let destination = command.destination
         try verifyWritable(destination)
-        let key = MessageKey(accountID: profile.id, chatID: destination.chatID, messageID: command.messageID)
-        guard command.reactor.userID == profile.userID,
-              destination.targetMessageID == nil || destination.targetMessageID == command.messageID,
-              command.snapshot == nil || command.snapshot?.key == key else {
-            throw ChatServiceError.unavailable("Reaction does not match the current account and message.")
-        }
+        let key = try command.validatedKey(for: profile)
         let path = try conversationPath(destination.chatID) + "/messages/" + Self.pathSegment(command.messageID.rawValue)
         let settings = try await settings()
         var message: ChatMessage
@@ -245,8 +239,10 @@ public actor TeamsNativeChatService: ChatService {
             message = fetched
         }
         let adding = !message.hasReaction(command.emoji, from: profile.userID)
+        var reactor = command.reactor
+        reactor.nativeKey = message.reactions.first { $0.emoji == command.emoji }?.nativeKey(for: profile.userID)
         let emotion = TeamsEmotionChange(
-            key: reactionKeys[command.emoji] ?? TeamsEmotion.keys[command.emoji] ?? command.emoji,
+            key: reactor.nativeKey ?? TeamsEmotion.keys[command.emoji] ?? command.emoji,
             value: adding ? Int64(Date().timeIntervalSince1970 * 1000) : nil
         )
         let url = try endpoint(settings.chatService, path + "/properties", query: [("name", "emotions")])
@@ -254,7 +250,7 @@ public actor TeamsNativeChatService: ChatService {
             url, settings: settings, method: adding ? "PUT" : "DELETE",
             body: JSONEncoder().encode(["emotions": emotion])
         )
-        message.setReaction(command.emoji, from: command.reactor, isAdded: adding)
+        message.setReaction(command.emoji, from: reactor, isAdded: adding)
         return message
     }
 
@@ -287,11 +283,11 @@ public actor TeamsNativeChatService: ChatService {
         )
         for emotion in dto.properties?.emotions ?? [] {
             guard let emoji = emotion.emoji else { continue }
-            reactionKeys[emoji] = emotion.key
             for member in emotion.users {
                 guard let user = userID(member.id) else { continue }
                 let name = user == profile.userID ? profile.userDisplayName : member.displayName ?? memberNames[user] ?? "Unknown"
-                let reactor = ReactionReactor(userID: user, displayName: name)
+                var reactor = ReactionReactor(userID: user, displayName: name)
+                if TeamsEmotion.keys[emoji] != emotion.key { reactor.nativeKey = emotion.key }
                 message.setReaction(emoji, from: reactor, isAdded: true)
             }
         }
@@ -635,13 +631,16 @@ private struct TeamsEmotion: Decodable {
         "😊": "blush", "🤗": "hug", "🤦": "facepalm", "😎": "cool",
     ]
 
+    private static let symbols = Dictionary(uniqueKeysWithValues: keys.map { ($1, $0) })
+
     var emoji: String? {
+        if key == "❤" { return "❤️" }
         if key.count == 1, key.unicodeScalars.first?.properties.isEmoji == true { return key }
         let parts = key.components(separatedBy: "-tone")
         let name = parts[0]
         var symbol: String
-        if let named = Self.keys.first(where: { $0.value == name }) {
-            symbol = named.key
+        if let named = Self.symbols[name] {
+            symbol = named
         } else if let separator = name.firstIndex(of: "_"),
                   let code = UInt32(name[..<separator], radix: 16),
                   let scalar = Unicode.Scalar(code), scalar.properties.isEmoji {
@@ -651,7 +650,7 @@ private struct TeamsEmotion: Decodable {
         }
         if parts.count == 2, let tone = UInt32(parts[1]), (1...5).contains(tone),
            let scalar = Unicode.Scalar(0x1F3FA + tone) { symbol.unicodeScalars.append(scalar) }
-        return symbol
+        return symbol == "❤" ? "❤️" : symbol
     }
 
     enum CodingKeys: String, CodingKey { case key, users }

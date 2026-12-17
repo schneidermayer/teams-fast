@@ -14,6 +14,7 @@ struct TimelineView: View {
         VStack(spacing: 0) {
             if let conversation = workspace.selectedConversation {
                 header(conversation)
+                    .id(ObjectIdentifier(workspace))
                 Divider()
             }
 
@@ -78,6 +79,7 @@ struct TimelineView: View {
 
                 ComposerView(workspace: workspace, chatID: chatID, focusedTarget: focusedTarget)
                     .id(conversation.key)
+                    .id(ObjectIdentifier(workspace))
             } else {
                 ContentUnavailableView(
                     "Select a Conversation",
@@ -89,11 +91,16 @@ struct TimelineView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(TeamsPalette.card)
+        .onChange(of: ObjectIdentifier(workspace)) { pendingMeeting = nil }
         .alert("Open Meeting in Browser", isPresented: Binding(
             get: { pendingMeeting != nil },
             set: { if !$0 { pendingMeeting = nil } }
         ), presenting: pendingMeeting) { meeting in
-            Button("Open in Browser") { NSWorkspace.shared.open(meeting.url) }
+            Button("Open in Browser") {
+                if coordinator.selectedWorkspace === workspace, meeting.accountID == workspace.accountID {
+                    NSWorkspace.shared.open(meeting.url)
+                }
+            }
             Button("Cancel", role: .cancel) {}
         } message: { meeting in
             Text("\(meeting.accountDisplayName) · \(meeting.userDisplayName)\n\n\(meeting.url.absoluteString)")
@@ -117,8 +124,10 @@ struct TimelineView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(conversation.iconPairedTitle)
                     .font(.system(size: 16, weight: .semibold))
-                if conversation.kind == .channel, let team = conversation.subtitle {
-                    Text(team).font(.callout).foregroundStyle(.secondary)
+                if conversation.kind == .direct, workspace.presence(for: conversation) != .unknown {
+                    Text(workspace.presence(for: conversation).title).font(.callout).foregroundStyle(.secondary)
+                } else if let subtitle = conversation.subtitle, subtitle != conversation.title {
+                    Text(subtitle).font(.callout).foregroundStyle(.secondary)
                 }
             }
             .lineLimit(1)
@@ -128,14 +137,14 @@ struct TimelineView: View {
             CallButtons(workspace: workspace, conversation: conversation)
                 .id(conversation.key)
             Button {
-                coordinator.messageSearchScope = .currentWorkspace
+                coordinator.messageSearchScope = .currentChat
                 coordinator.isMessageSearchPresented = true
             } label: {
-                Image(systemName: "magnifyingglass")
+                Image(systemName: "magnifyingglass").font(.title3).frame(width: 28, height: 28)
             }
             .buttonStyle(.plain)
-            .help("Search this workspace (⌘F)")
-            .accessibilityLabel("Search this workspace")
+            .help("Search this conversation")
+            .accessibilityLabel("Search this conversation")
         }
         .padding(.horizontal, 20)
         .frame(height: 56)

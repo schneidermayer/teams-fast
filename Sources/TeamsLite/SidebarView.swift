@@ -19,24 +19,53 @@ struct SidebarView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text(workspace.activeSection.title).font(.title2.bold())
+            let channels = workspace.activeSection == .channels
+            HStack(spacing: 10) {
+                Text(channels ? "Channels" : "Chat").font(.system(size: 19, weight: .bold))
                 Spacer()
-                if workspace.activeSection == .channels && workspace.supportsChannels {
+                if channels && workspace.supportsChannels {
                     Button("Refresh channels", systemImage: "arrow.clockwise") {
                         Task { await workspace.loadChannels() }
                     }
-                    .labelStyle(.iconOnly).buttonStyle(.plain)
+                    .labelStyle(.iconOnly)
                     .disabled(workspace.isLoadingChannels)
+                    .help("Refresh teams and channels")
                 }
-                Toggle("Unread", isOn: $unreadOnly)
-                    .toggleStyle(.button).controlSize(.small)
-                    .tint(TeamsPalette.brand)
+                Button("Read all", systemImage: "checkmark.circle") {
+                    workspace.markAllRead()
+                }
+                .foregroundStyle(TeamsPalette.brand)
+                .disabled(!workspace.hasUnreadConversations)
+                .help("Mark all chats and channels in \(workspace.profile.displayName) as read")
             }
-            .padding(12)
+            .buttonStyle(.plain)
+            .frame(height: 56)
+            .padding(.horizontal, 16)
 
-            TextField(workspace.activeSection == .channels ? "Filter teams and channels" : "Filter chats", text: $query)
-                .textFieldStyle(.roundedBorder).padding(10)
+            HStack(spacing: 5) {
+                filterButton("Unread", selected: unreadOnly) { unreadOnly.toggle() }
+                if !channels {
+                    ForEach([WorkspaceSection.direct, .groups, .meetings]) { section in
+                        let active = workspace.activeSection == section
+                        filterButton(section.title, selected: active) { workspace.showSection(active ? .chat : section) }
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField(channels ? "Filter teams and channels" : "Filter chats", text: $query)
+                    .textFieldStyle(.plain)
+                if !query.isEmpty {
+                    Button("Clear filter", systemImage: "xmark.circle.fill") { query = "" }
+                        .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 9)
+            .frame(height: 30)
+            .background(TeamsPalette.card, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(TeamsPalette.cardBorder))
+            .padding(12)
 
             if workspace.isWorkAccount && !workspace.canLoadPhotos && !workspace.isRefreshing {
                 Button("Refresh chats  ⌘R") { Task { await workspace.refresh() } }
@@ -57,7 +86,8 @@ struct SidebarView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
                         if chats.isEmpty && !workspace.isLoadingChannels && !workspace.isRefreshing {
-                            Text("No matching conversations").foregroundStyle(.secondary).padding()
+                            Text(unreadOnly && query.isEmpty ? "No unread conversations" : "No matching conversations")
+                                .foregroundStyle(.secondary).padding()
                         } else if workspace.activeSection == .channels {
                             teamSections(chats)
                         } else {
@@ -75,10 +105,21 @@ struct SidebarView: View {
             }
         }
         .background(TeamsPalette.sidebar)
-        .onChange(of: workspace.activeSection) {
+        .onChange(of: workspace.activeSection == .channels) {
             query = ""
             unreadOnly = false
         }
+    }
+
+    private func filterButton(_ text: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(text, action: action)
+            .buttonStyle(.plain)
+            .font(.system(size: 12, weight: selected ? .semibold : .regular))
+            .foregroundStyle(selected ? TeamsPalette.brand : Color.primary)
+            .padding(.horizontal, 8).frame(height: 25)
+            .background(selected ? TeamsPalette.brandTint : TeamsPalette.card, in: Capsule())
+            .overlay(Capsule().strokeBorder(selected ? TeamsPalette.brand : TeamsPalette.cardBorder))
+            .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func teamSections(_ chats: [Conversation]) -> some View {
@@ -123,8 +164,10 @@ struct SidebarView: View {
                 } else if chat.kind == .channel {
                     ChannelPicture(workspace: workspace, channel: chat, size: 26).frame(width: 34)
                 } else {
-                    Image(systemName: chat.isMeeting ? "calendar" : chat.kind.symbolName)
-                        .foregroundStyle(.secondary).frame(width: 34)
+                    Image(systemName: chat.isMeeting ? "video" : chat.kind.symbolName)
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(TeamsPalette.brand).frame(width: 34, height: 34)
+                        .background(TeamsPalette.brandTint, in: Circle())
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 4) {
@@ -146,11 +189,21 @@ struct SidebarView: View {
                 CountBadge(count: chat.unreadCount, color: TeamsPalette.brand)
             }
             .lineLimit(1)
-            .padding(7)
-            .background(selected ? TeamsPalette.card : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+            .padding(.vertical, 8).padding(.horizontal, 10)
+            .background(selected ? TeamsPalette.card : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+            .overlay(alignment: .leading) {
+                if selected { Capsule().fill(TeamsPalette.brand).frame(width: 3, height: 24) }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityValue(chat.kind == .direct ? workspace.presence(for: chat).title : "")
+        .contextMenu {
+            Button("Mark as read", systemImage: "checkmark.circle") {
+                workspace.markConversationRead(chat.chatID)
+            }
+            .disabled(chat.unreadCount == 0 && workspace.unseenBelowCount(for: chat.chatID) == 0)
+        }
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

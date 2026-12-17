@@ -1,9 +1,7 @@
 # Contributing
 
-Keep views in `Sources/TeamsLite` and state and services in `Sources/TeamsLiteCore`. Scope operations to the account, session and destination. Cedar and Harbor share IDs to catch cross-account leaks.
+AI-assisted pull requests are welcome. Pick a focused change, review the generated diff and explain what you tested. Use fictional data in prompts and screenshots.
 
-Run `swift test` and `swift run teams-lite --demo`. For UI changes, check `swift run teams-lite --snapshot /tmp/teams-lite.png`. Use fictional data only.
+Views live in `Sources/TeamsLite`, state and services in `Sources/TeamsLiteCore`. Keep operations scoped to the account, session and destination. Cedar and Harbor share IDs to test isolation.
 
-Describe the change and tests in your pull request. Preserve license notices and [MIT](LICENSE) compatibility.
-
-[Agent guidelines](AGENTS.md) · [Report a vulnerability](SECURITY.md)
+Run `swift test` and `swift run teams-lite --demo`. For UI changes, check `swift run teams-lite --snapshot /tmp/teams-lite.png`. Preserve [MIT](LICENSE) notices.

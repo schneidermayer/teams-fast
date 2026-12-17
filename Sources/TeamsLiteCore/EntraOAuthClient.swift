@@ -121,11 +121,20 @@ public struct EntraOAuthConfiguration: Equatable, Sendable {
         allowSend: Bool,
         includeCalendar: Bool = false,
         includeMail: Bool = false,
-        includeChannels: Bool = false
+        includeChannels: Bool = false,
+        includePresence: Bool = false,
+        syncReadState: Bool = false,
+        allowKeepGreen: Bool = false
     ) -> [String] {
-        var result = ["offline_access", "User.Read", "User.ReadBasic.All", "Chat.Read"]
+        let chat = allowSend && syncReadState ? "Chat.ReadWrite" : "Chat.Read"
+        var result = ["offline_access", "User.Read", "User.ReadBasic.All", chat]
+        if includePresence { result.append("Presence.Read.All") }
         if allowSend {
             result.append("ChatMessage.Send")
+            if allowKeepGreen {
+                if !includePresence { result.append("Presence.Read") }
+                result.append("Presence.ReadWrite")
+            }
         }
         if includeChannels {
             result += ["Team.ReadBasic.All", "Channel.ReadBasic.All", "ChannelMessage.Read.All"]
@@ -679,7 +688,6 @@ public actor RefreshingGraphTokenProvider: GraphTokenProvider {
                     refreshToken: refreshToken,
                     configuration: requestConfiguration
                 )
-                // An account removed or replaced during a refresh must stay removed.
                 guard try store.reload(for: accountID) == credentials else { throw CancellationError() }
                 let access = response.accessToken.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !access.isEmpty else { throw ChatServiceError.unavailable("Missing access token.") }
@@ -717,7 +725,6 @@ public actor RefreshingGraphTokenProvider: GraphTokenProvider {
     }
 }
 
-/// Uses the signed-in Teams account's existing delegated Graph permissions.
 struct SupplementalGraphTokenProvider: GraphTokenProvider {
     let session: RefreshingGraphTokenProvider
 

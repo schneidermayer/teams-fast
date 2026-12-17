@@ -103,6 +103,25 @@ public extension AccountWorkspace {
         updateMail(messageID, field: \.isRead, to: isRead)
     }
 
+    var unreadMailIDs: [MailMessageID] {
+        mailMessages(in: selectedMailFolderID).compactMap { $0.isRead ? nil : $0.messageID }
+    }
+
+    func markMailRead(_ ids: [MailMessageID], in folder: MailFolderID) async {
+        guard !isSignedOut, canEditMail, !isMarkingMailRead else { return }
+        isMarkingMailRead = true
+        defer {
+            isMarkingMailRead = false
+            persistCacheIfConfigured()
+        }
+        for id in ids {
+            guard !Task.isCancelled, !isSignedOut else { return }
+            guard mailByFolder[folder]?.contains(where: { $0.messageID == id && !$0.isRead }) == true,
+                  let update = updateMail(id, field: \.isRead, to: true, persist: false) else { continue }
+            if await !update.value { return }
+        }
+    }
+
     @discardableResult
     func toggleMailFlag(_ messageID: MailMessageID) -> Task<Bool, Never>? {
         guard let (folder, index) = locateMail(messageID), let message = mailByFolder[folder]?[index] else { return nil }
@@ -110,7 +129,7 @@ public extension AccountWorkspace {
     }
 
     private func updateMail(
-        _ id: MailMessageID, field: WritableKeyPath<MailMessage, Bool>, to value: Bool
+        _ id: MailMessageID, field: WritableKeyPath<MailMessage, Bool>, to value: Bool, persist: Bool = true
     ) -> Task<Bool, Never>? {
         guard !isSignedOut, canEditMail, let (folder, index) = locateMail(id),
               mailByFolder[folder]?[index][keyPath: field] != value else { return nil }
@@ -137,7 +156,7 @@ public extension AccountWorkspace {
                 }
                 mailByFolder[folder]?[index][keyPath: field] = value
                 mailErrorMessage = nil
-                persistCacheIfConfigured()
+                if persist { persistCacheIfConfigured() }
                 return true
             } catch {
                 handleMailError(error, generation: generation)

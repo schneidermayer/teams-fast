@@ -110,6 +110,14 @@ struct TeamsLiteCommands: Commands {
                 }
             }
             .keyboardShortcut("r", modifiers: [.command, .shift])
+            .disabled(coordinator.selectedWorkspace?.activeSection.isChat != true ||
+                      coordinator.selectedWorkspace?.selectedConversation == nil)
+
+            Button("Mark All Chats and Channels as Read") {
+                coordinator.selectedWorkspace?.markAllRead()
+            }
+            .keyboardShortcut("r", modifiers: [.command, .option, .shift])
+            .disabled(coordinator.selectedWorkspace?.hasUnreadConversations != true)
 
             Button("Refresh Workspace") {
                 Task { @MainActor in

@@ -105,10 +105,26 @@ struct ComposerView: View {
                     ProgressView().controlSize(.small).accessibilityLabel("Sending")
                 }
 
+                if writable {
+                    Button("Mention someone", systemImage: "at") {
+                        let space = draft.text.last.map { $0.isWhitespace ? "" : " " } ?? ""
+                        workspace.setDraftText(draft.text + space + "@", for: chatID)
+                        focusedTarget.wrappedValue = .composer
+                        dismissed = false
+                    }
+                    .help("Mention someone")
+                    Button("Emoji", systemImage: "face.smiling") {
+                        focusedTarget.wrappedValue = .composer
+                        NSApp.orderFrontCharacterPalette(nil)
+                    }
+                    .help("Emoji and symbols")
+                }
+
                 Button {
                     workspace.sendDraft(for: chatID)
+                    focusedTarget.wrappedValue = .composer
                 } label: {
-                    Image(systemName: "paperplane")
+                    Image(systemName: canSend ? "paperplane.fill" : "paperplane")
                         .font(.system(size: 16))
                         .foregroundStyle(canSend ? TeamsPalette.brand : Color.secondary)
                         .padding(.leading, 12)
@@ -119,14 +135,21 @@ struct ComposerView: View {
                 .help("Send as \(workspace.profile.userDisplayName) · \(workspace.profile.displayName)")
                 .accessibilityLabel("Send message as \(workspace.profile.userDisplayName) in \(workspace.profile.displayName)")
             }
+            .buttonStyle(.plain)
+            .labelStyle(.iconOnly)
+            .font(.system(size: 16))
             .padding(.horizontal, 14)
-            .padding(.vertical, 11)
+            .padding(.vertical, 13)
             .background(TeamsPalette.card, in: RoundedRectangle(cornerRadius: 6))
             .overlay {
-                let focused = focusedTarget.wrappedValue == .composer
-                RoundedRectangle(cornerRadius: 6)
-                    .strokeBorder(focused ? TeamsPalette.brand : Color.primary.opacity(0.25), lineWidth: focused ? 1.5 : 1)
+                RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.24))
             }
+            .overlay(alignment: .bottom) {
+                if focusedTarget.wrappedValue == .composer {
+                    TeamsPalette.brand.frame(height: 2)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 6))
         }
         .frame(maxWidth: 920)
         .padding(.horizontal, 24)

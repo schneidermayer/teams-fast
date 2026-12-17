@@ -22,6 +22,9 @@ struct ConnectWorkAccountSheet: View {
     @State private var includeCalendar = true
     @State private var includeMail = true
     @State private var includeChannels = true
+    @State private var includePresence = false
+    @State private var syncReadState = false
+    @State private var allowKeepGreen = false
     @State private var allowSend = true
     @State private var isAuthenticating = false
     @State private var errorMessage: String?
@@ -42,7 +45,7 @@ struct ConnectWorkAccountSheet: View {
                 }
             }
 
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 9) {
                 if authMode == .pkce {
                     VStack(alignment: .leading, spacing: 5) {
                         TextField("Work email (optional)", text: $loginHint)
@@ -63,11 +66,18 @@ struct ConnectWorkAccountSheet: View {
                 Divider()
 
                 Toggle("Include channels", isOn: $includeChannels)
+                if !usesMicrosoftTeamsClient || authMode == .manualToken {
+                    Toggle("Show online status", isOn: $includePresence)
+                    if allowSend {
+                        Toggle("Allow Keep green to update my presence", isOn: $allowKeepGreen)
+                        Toggle("Sync chats marked as read with Teams", isOn: $syncReadState)
+                    }
+                }
                 Toggle("Include calendar", isOn: $includeCalendar)
                 Toggle("Include company mail", isOn: $includeMail)
                 Toggle("Allow sending, reactions, and editing", isOn: $allowSend)
 
-                Text("Direct and group chats are included. Your organization controls which Microsoft Graph features are available.")
+                Text("Your organization controls access to Microsoft Graph features.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -193,7 +203,10 @@ struct ConnectWorkAccountSheet: View {
                     allowSend: allowSend,
                     includeCalendar: includeCalendar,
                     includeMail: includeMail,
-                    includeChannels: includeChannels
+                    includeChannels: includeChannels,
+                    includePresence: includePresence,
+                    syncReadState: syncReadState,
+                    allowKeepGreen: allowKeepGreen
                 )
         )
         let palette: [AccountBadgeTone] = [.cobalt, .amber, .plum, .pine]

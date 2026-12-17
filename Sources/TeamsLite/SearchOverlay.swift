@@ -26,9 +26,16 @@ struct SearchOverlay: View {
 
     private var searching: Bool { coordinator.isMessageSearchPresented }
 
+    private var scopes: [MessageSearchScope] {
+        if let workspace = coordinator.selectedWorkspace, workspace.activeSection.isChat, workspace.selectedConversation != nil {
+            return MessageSearchScope.allCases
+        }
+        return [.currentWorkspace, .allWorkspaces]
+    }
+
     private var results: [Result] {
         let scope = searching ? coordinator.messageSearchScope : .currentWorkspace
-        let kind = searching ? filter : .chats
+        let kind: Filter = scope == .currentChat ? .messages : (searching ? filter : .chats)
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         var chats: [Result] = []
         if kind == .all || kind == .chats {
@@ -106,7 +113,7 @@ struct SearchOverlay: View {
                         .onSubmit { open(selection) }
                     if searching {
                         Picker("Scope", selection: $coordinator.messageSearchScope) {
-                            ForEach(MessageSearchScope.allCases) { Text($0.title).tag($0) }
+                            ForEach(scopes) { Text($0.title).tag($0) }
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden()
@@ -119,7 +126,11 @@ struct SearchOverlay: View {
                 }
                 .padding(14)
 
-                if searching {
+                if searching && coordinator.messageSearchScope == .currentChat {
+                    Text(coordinator.selectedWorkspace?.selectedConversation?.title ?? "")
+                        .font(.callout.weight(.medium)).foregroundStyle(TeamsPalette.brand)
+                        .lineLimit(1).padding(.bottom, 10)
+                } else if searching {
                     HStack {
                         Picker("Type", selection: $filter) {
                             ForEach(Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -161,6 +172,9 @@ struct SearchOverlay: View {
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
             .shadow(color: .black.opacity(0.18), radius: 20, y: 8)
             .padding(.bottom, 80)
+        }
+        .onChange(of: scopes) {
+            if !scopes.contains(coordinator.messageSearchScope) { coordinator.messageSearchScope = .currentWorkspace }
         }
         .onChange(of: query) { selection = 0 }
         .onChange(of: filter) { selection = 0 }

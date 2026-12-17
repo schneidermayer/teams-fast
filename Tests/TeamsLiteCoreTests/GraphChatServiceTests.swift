@@ -226,7 +226,7 @@ struct GraphChatServiceTests {
             let query = url.query ?? ""
             let json: String
             if url.path.hasSuffix("/me/chats") {
-                #expect(query.contains("$expand=members"))
+                #expect(query.contains("$expand=members,lastMessagePreview"))
                 json = """
                 {
                   "value": [
@@ -234,7 +234,11 @@ struct GraphChatServiceTests {
                       "id": "chat-dm",
                       "topic": null,
                       "chatType": "oneOnOne",
-                      "lastUpdatedDateTime": "2026-12-14T10:00:00Z",
+                      "lastUpdatedDateTime": "2026-12-14T08:00:00Z",
+                      "lastMessagePreview": {
+                        "createdDateTime": "2026-12-14T10:00:00Z",
+                        "body": {"contentType":"html","content":"<p>Hi<br>Clara</p>"}
+                      },
                       "viewpoint": { "lastMessageReadDateTime": "2026-12-14T09:00:00Z" },
                       "members": [
                         { "displayName": "Contoso User", "userId": "u-self" },
@@ -245,7 +249,12 @@ struct GraphChatServiceTests {
                       "id": "chat-group",
                       "topic": "",
                       "chatType": "group",
-                      "lastUpdatedDateTime": "2026-12-14T08:00:00Z",
+                      "lastUpdatedDateTime": "2026-12-14T10:00:00Z",
+                      "lastMessagePreview": {
+                        "createdDateTime": "2026-12-14T08:00:00Z",
+                        "from": {"user":{"id":"u-a","displayName":"Amina"}},
+                        "body": {"contentType":"text","content":"All set"}
+                      },
                       "viewpoint": { "lastMessageReadDateTime": "2026-12-14T09:00:00Z" },
                       "members": [
                         { "displayName": "Contoso User", "userId": "u-self" },
@@ -296,10 +305,12 @@ struct GraphChatServiceTests {
         #expect(dm.title == "Clara Weiss")
         #expect(dm.participants == ["Contoso User", "Clara Weiss"])
         #expect(dm.unreadCount == 1)
+        #expect(dm.preview == "Hi Clara")
 
         let group = try #require(chats.first(where: { $0.chatID == ChatID("chat-group") }))
         #expect(group.title == "Amina, Ben")
         #expect(group.unreadCount == 0)
+        #expect(group.preview == "Amina: All set")
 
         let dest = Destination(accountID: profile.id, sessionGeneration: SessionGeneration(1), chatID: ChatID("chat-dm"))
         let page = try await service.fetchMessages(for: dest, limit: 20)

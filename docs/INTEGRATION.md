@@ -1,26 +1,25 @@
 # Work accounts
 
-In the [installed app](../README.md), choose **Accounts → Connect Work Account (Preview)** for each organization. Guests can enter a tenant ID or domain under **Sign-in settings**. For read-only access, uncheck **Allow sending, reactions, and editing**.
+Choose **Accounts → Connect Work Account (Preview)** for each organization. Guests can set a tenant ID or domain under **Sign-in settings**. For read-only access, turn off **Allow sending, reactions, and editing**.
 
-- **Recent** opens cached chats. Press ⌘R to refresh. On return, chats refresh if the last refresh was at least a minute ago. Refresh **Channels** to rediscover teams.
-- **Calendar** invitations and RSVPs can notify attendees.
-- **Mail** marks opened messages as read when editing is enabled.
-- **Calls** opens Microsoft Teams after confirmation. Verify the account before joining.
+- **Chat** opens cached conversations. Press ⌘R to refresh. Refresh **Channels** to discover teams.
+- **Read all** clears chats and channels locally. Explicit [chat reads](https://learn.microsoft.com/en-us/graph/api/chat-markchatreadforuser?view=graph-rest-1.0) sync where permitted. Mail has a separate action for loaded messages in the current folder.
+- **Keep green** requests [Available](https://learn.microsoft.com/en-us/graph/manage-presence-state) while the app runs. Manual status, Busy and Do not disturb take priority. Switching accounts keeps it running. Turn it off to clear the session or quit and let it expire within five minutes.
+- **Calendar** invitations and RSVPs can notify attendees. **Mail** marks opened messages read when editing is enabled. Check the active Teams account before joining a call.
 
-Keychain stores credentials. Settings, drafts, messages, calendar and mail live in `~/Library/Application Support/teams-lite`. Removing an account deletes its local data.
-
-The installer reuses the app’s signing identity for Keychain access. Override it with `TEAMS_LITE_SIGNING_IDENTITY`.
+Keychain stores credentials. Removing an account deletes its local data in `~/Library/Application Support/teams-lite`. The installer reuses the app’s signing identity unless you set `TEAMS_LITE_SIGNING_IDENTITY`.
 
 ## Permissions
 
-Default sign-in uses the Teams desktop public client, an unofficial chat protocol and existing [Graph permissions](https://learn.microsoft.com/en-us/entra/identity-platform/scopes-oidc#the-default-scope). Tenant policies can limit names, photos and mentions.
+Default sign-in uses the Teams desktop public client, an unofficial chat protocol and existing [Graph permissions](https://learn.microsoft.com/en-us/entra/identity-platform/scopes-oidc#the-default-scope). Your organization may restrict features.
 
-For a [custom Entra registration](https://learn.microsoft.com/en-us/entra/identity-platform/scenario-desktop-app-configuration), use `teamslite://auth/callback` as the desktop redirect. Enter the public client ID in **Sign-in settings** or set `TEAMS_LITE_ENTRA_CLIENT_ID` during installation. Never embed a client secret. Reconnect after changing permissions.
+For a [custom Entra app](https://learn.microsoft.com/en-us/entra/identity-platform/scenario-desktop-app-configuration), register `teamslite://auth/callback` as the desktop redirect. Enter the public client ID under **Sign-in settings** or set `TEAMS_LITE_ENTRA_CLIENT_ID` during installation. Reconnect after permission changes.
 
 | Feature | Delegated Graph access | With editing enabled |
 | --- | --- | --- |
 | Sign-in and profiles | `offline_access`, `User.Read`, `User.ReadBasic.All` | |
-| Chats | `Chat.Read` | `ChatMessage.Send` |
+| Chats | `Chat.Read` | `ChatMessage.Send`, optional `Chat.ReadWrite` for read sync |
+| [Online status](https://learn.microsoft.com/en-us/graph/api/cloudcommunications-getpresencesbyuserid?view=graph-rest-1.0) | Optional `Presence.Read.All` | Optional `Presence.Read` (self only) and [`Presence.ReadWrite`](https://learn.microsoft.com/en-us/graph/api/presence-setpresence?view=graph-rest-1.0) for Keep green |
 | Channels | `Team.ReadBasic.All`, `Channel.ReadBasic.All`, `ChannelMessage.Read.All` | `ChannelMessage.Send`, `ChannelMember.Read.All` for mentions |
 | Calendar | `Calendars.Read` | `Calendars.ReadWrite` |
 | Mail | `Mail.Read` | `Mail.ReadWrite`, `Mail.Send` |

@@ -48,9 +48,10 @@ struct NativeTimelineView: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         private weak var table: NSTableView?
-        private var view: NativeTimelineView?
+        fileprivate private(set) var view: NativeTimelineView?
         private var rows: [TimelineRow] { view?.snapshot.rows ?? [] }
         private var layouts: [Int: MessageLayout] = [:]
+        private var measurements = TextMeasurements()
         private var viewport: NSSize = .zero
         private var adjustingScroll = false
         private var lastAnchor: ScrollAnchor?
@@ -69,7 +70,10 @@ struct NativeTimelineView: NSViewRepresentable {
             guard let table else { return }
             let previous = view
             view = next
-            let switched = previous?.conversation.key != next.conversation.key
+            if previous?.workspace !== next.workspace {
+                measurements = TextMeasurements.forWorkspace(next.workspace)
+            }
+            let switched = previous?.conversation.key != next.conversation.key || previous?.workspace !== next.workspace
             let changed = switched || previous?.timelineRevision != next.timelineRevision
             let highlight = previous?.activeReplyRootID != next.activeReplyRootID ||
                 previous?.highlightedMessageKey != next.highlightedMessageKey ||
@@ -84,7 +88,23 @@ struct NativeTimelineView: NSViewRepresentable {
             let pinned = table.frame.height - table.visibleRect.maxY <= 44
             let offset = oldTop < table.numberOfRows ? table.visibleRect.minY - table.rect(ofRow: oldTop).minY : 0
             if switched { lastAnchor = next.workspace.scrollAnchorsByChat[next.conversation.chatID] }
-            if changed {
+            if changed, !switched, !highlight, let oldRows = previous?.snapshot.rows,
+               oldRows.count == rows.count {
+                var updates = IndexSet()
+                for index in rows.indices where rows[index] != oldRows[index] {
+                    updates.insert(index)
+                    // Adjacent sender and date determine grouping.
+                    if index + 1 < rows.count { updates.insert(index + 1) }
+                }
+                if !updates.isEmpty {
+                    for index in updates { layouts[index] = nil }
+                    NSAnimationContext.runAnimationGroup { context in
+                        context.duration = 0
+                        table.noteHeightOfRows(withIndexesChanged: updates)
+                        table.reloadData(forRowIndexes: updates, columnIndexes: [0])
+                    }
+                }
+            } else if changed {
                 layouts.removeAll(keepingCapacity: true)
                 table.reloadData()
             } else if highlight {
@@ -108,7 +128,6 @@ struct NativeTimelineView: NSViewRepresentable {
                 table.scrollRowToVisible(rows.count - 1)
             } else if changed, let oldRows = previous?.snapshot.rows,
                       oldRows.indices.contains(oldTop), let row = index[oldRows[oldTop].message.messageID] {
-                // Preserve the visible message when loading history or expanding a thread.
                 scroll(to: table.rect(ofRow: row).minY + offset)
             }
         }
@@ -160,7 +179,8 @@ struct NativeTimelineView: NSViewRepresentable {
             if let layout = layouts[row] { return layout }
             let layout = MessageLayout(
                 rows[row], previous: row > 0 ? rows[row - 1].message : nil,
-                width: max(300, viewport.width), channel: view?.conversation.kind == .channel
+                width: max(300, viewport.width), channel: view?.conversation.kind == .channel,
+                measurements: measurements
             )
             layouts[row] = layout
             return layout
@@ -173,54 +193,97 @@ struct NativeTimelineView: NSViewRepresentable {
         func tableView(_ table: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
             guard let view, rows.indices.contains(row) else { return nil }
             let cell = table.makeView(withIdentifier: MessageCell.reuseID, owner: self) as? MessageCell ?? MessageCell()
+            cell.coordinator = self
             cell.configure(rows[row], layout: layout(for: row), view: view)
             return cell
         }
     }
 }
 
-// Measure once for both the table's row height and the visible cell.
+@MainActor
+private final class TextMeasurements {
+    private static let caches = NSMapTable<AccountWorkspace, TextMeasurements>(
+        keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory
+    )
+    private var entries: [MessageKey: (body: String, width: CGFloat, size: NSSize)] = [:]
+
+    static func forWorkspace(_ workspace: AccountWorkspace) -> TextMeasurements {
+        if let cache = caches.object(forKey: workspace) { return cache }
+        let cache = TextMeasurements()
+        caches.setObject(cache, forKey: workspace)
+        return cache
+    }
+
+    func size(of message: ChatMessage, width: CGFloat) -> NSSize {
+        if let entry = entries[message.key], entry.width == width, entry.body == message.body {
+            return entry.size
+        }
+        let size = (message.body as NSString).boundingRect(
+            with: NSSize(width: width, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: MessageLayout.font]
+        ).size
+        if entries.count >= 4096 { entries.removeAll(keepingCapacity: true) }
+        entries[message.key] = (message.body, width, size)
+        return size
+    }
+}
+
 @MainActor
 private struct MessageLayout {
     static let font = NSFont.systemFont(ofSize: 14)
-    static let chipWidth: CGFloat = 56
     let outgoing: Bool
+    let startsDay: Bool
     let bubble: NSRect
     let avatar: NSRect
     let header: NSRect
     let body: NSRect
-    let reactionColumns: Int
+    let chipFrames: [NSRect]
     let height: CGFloat
 
-    init(_ row: TimelineRow, previous: ChatMessage?, width: CGFloat, channel: Bool) {
+    init(_ row: TimelineRow, previous: ChatMessage?, width: CGFloat, channel: Bool, measurements: TextMeasurements) {
         let message = row.message
         outgoing = !channel && message.isFromCurrentUser
         let sameSender = previous?.senderID == message.senderID && previous?.senderName == message.senderName &&
             previous?.isFromCurrentUser == message.isFromCurrentUser
         let elapsed = message.timestamp.timeIntervalSince(previous?.timestamp ?? .distantPast)
-        let compact = !channel && sameSender && (0..<300).contains(elapsed) &&
-            Calendar.current.isDate(previous?.timestamp ?? .distantPast, inSameDayAs: message.timestamp)
+        startsDay = previous.map { !Calendar.current.isDate($0.timestamp, inSameDayAs: message.timestamp) } ?? true
+        let dayInset: CGFloat = startsDay ? 30 : 0
+        let compact = !channel && sameSender && (0..<300).contains(elapsed) && !startsDay
         let lane = min(920, width - 48)
         let left = floor((width - lane) / 2) + (row.isReply ? 36 : 0)
         let right = floor((width + lane) / 2)
         let contentLeft = left + 40
-        let maximum = channel ? right - contentLeft - 12 : floor(lane * 0.78)
-        let text = (message.body as NSString).boundingRect(
-            with: NSSize(width: maximum - 28, height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: Self.font]
-        )
+        let maximum = min(right - contentLeft - 24, channel ? lane : floor(lane * 0.78))
+        let text = measurements.size(of: message, width: maximum - 28)
         let bubbleWidth = min(maximum, max(row.meetingURL == nil ? 36 : 146, ceil(text.width) + 28))
         let x = outgoing ? right - bubbleWidth : contentLeft
-        let y: CGFloat = compact ? 2 : 30
+        let y: CGFloat = compact ? 2 : 30 + dayInset
         let bubbleHeight = ceil(text.height) + 16 + (row.meetingURL == nil ? 0 : 28)
         bubble = NSRect(x: x, y: y, width: bubbleWidth, height: bubbleHeight)
         body = NSRect(x: x + 12, y: y + 7, width: bubbleWidth - 24, height: ceil(text.height) + 2)
-        avatar = compact || outgoing ? .zero : NSRect(x: left, y: 12, width: 32, height: 32)
-        header = compact ? .zero : NSRect(x: contentLeft, y: 8, width: right - contentLeft, height: 18)
-        reactionColumns = max(1, Int((right - contentLeft) / Self.chipWidth))
-        let lines = (message.reactions.count + reactionColumns - 1) / reactionColumns
-        height = bubble.maxY + CGFloat(lines * 26) + 2
+        avatar = compact || outgoing ? .zero : NSRect(x: left, y: 12 + dayInset, width: 32, height: 32)
+        header = compact ? .zero : NSRect(x: contentLeft, y: 8 + dayInset, width: right - contentLeft, height: 18)
+        var frames: [NSRect] = []
+        var used: CGFloat = 0
+        var top = bubble.maxY - 2
+        for reaction in message.reactions {
+            let width: CGFloat = switch reaction.count {
+            case 1: 32
+            case 2...9: 44
+            case 10...99: 52
+            default: 62
+            }
+            if used + width > right - contentLeft {
+                used = 0
+                top += 28
+            }
+            let origin = outgoing ? right - used - width : contentLeft + used
+            frames.append(NSRect(x: origin, y: top, width: width, height: 24))
+            used += width + 4
+        }
+        chipFrames = frames
+        height = (frames.last?.maxY ?? bubble.maxY) + 4
     }
 }
 
@@ -235,8 +298,11 @@ private final class MessageCell: NSTableCellView {
     private let reply = NSButton()
     private let meeting = NSButton()
     private var chips: [NSButton] = []
+    private var quickReactions: NSHostingView<ReactionPicker>?
+    private var picker: NSPopover?
     private var row: TimelineRow?
-    private var timeline: NativeTimelineView?
+    weak var coordinator: NativeTimelineView.Coordinator?
+    private var timeline: NativeTimelineView? { coordinator?.view }
     private var layoutInfo: MessageLayout?
     private var photo: NSImage?
     private var photoTask: Task<Void, Never>?
@@ -254,6 +320,10 @@ private final class MessageCell: NSTableCellView {
         body.allowsEditingTextAttributes = true
         body.maximumNumberOfLines = 0
         body.lineBreakMode = .byWordWrapping
+        addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.mouseEnteredAndExited, .inVisibleRect, .activeInKeyWindow],
+            owner: self
+        ))
         addSubview(header)
         addSubview(body)
         for button in [add, reply, meeting] {
@@ -281,25 +351,37 @@ private final class MessageCell: NSTableCellView {
     override func prepareForReuse() {
         super.prepareForReuse()
         photoTask?.cancel()
-        timeline = nil
+        picker?.close()
+        picker = nil
+        quickReactions?.isHidden = true
+        coordinator = nil
         row = nil
         photo = nil
     }
 
     func configure(_ row: TimelineRow, layout: MessageLayout, view: NativeTimelineView) {
         self.row = row
-        timeline = view
         layoutInfo = layout
         let message = row.message
         let writable = view.workspace.canSend(in: view.conversation.chatID)
-        let timestamp = message.timestamp.formatted(
-            date: Calendar.current.isDateInToday(message.timestamp) ? .omitted : .abbreviated, time: .shortened
-        )
-        header.stringValue = layout.outgoing ? timestamp : "\(message.senderName)   \(timestamp)"
-        header.alignment = layout.outgoing ? .right : .left
+        let timestamp = message.timestamp.formatted(date: .omitted, time: .shortened)
+        let label = NSMutableAttributedString()
+        if !layout.outgoing {
+            label.append(NSAttributedString(string: message.senderName + "   ", attributes: [
+                .font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor.labelColor
+            ]))
+        }
+        label.append(NSAttributedString(string: timestamp, attributes: [
+            .font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor
+        ]))
+        let style = NSMutableParagraphStyle()
+        style.alignment = layout.outgoing ? .right : .left
+        style.lineBreakMode = .byTruncatingTail
+        label.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: label.length))
+        header.attributedStringValue = label
         header.frame = layout.header
         body.attributedStringValue = formattedBody(message, currentUser: view.workspace.profile.userID)
-        body.toolTip = timestamp
+        body.toolTip = message.timestamp.formatted(date: .abbreviated, time: .shortened)
         body.frame = layout.body
         if writable, case .rootMessage(_, let count, _) = row, view.conversation.kind == .channel {
             reply.title = count > 0 ? "Reply (\(count))" : "Reply in thread"
@@ -355,6 +437,19 @@ private final class MessageCell: NSTableCellView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let layout = layoutInfo, let row, let timeline else { return }
+        if layout.startsDay {
+            let date = row.message.timestamp.formatted(date: .complete, time: .omitted) as NSString
+            let style: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: NSColor.secondaryLabelColor
+            ]
+            let width = date.size(withAttributes: style).width
+            let x = floor((bounds.width - width) / 2)
+            date.draw(at: NSPoint(x: x, y: 12), withAttributes: style)
+            TeamsPalette.cardBorderNS.setFill()
+            for start in [24, x + width + 12] {
+                NSRect(x: start, y: 19, width: max(0, x - 36), height: 1).fill()
+            }
+        }
         let highlighted = timeline.highlightedMessageKey == row.id
         let replying = timeline.activeReplyRootID == row.message.messageID
         let fill = highlighted ? NSColor.systemYellow.withAlphaComponent(0.22) :
@@ -378,11 +473,13 @@ private final class MessageCell: NSTableCellView {
         if let photo {
             photo.draw(in: avatar, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
         } else {
-            TeamsPalette.brandTintNS.setFill()
+            let tint = row.message.isFromCurrentUser
+                ? timeline.workspace.profile.badgeTone.nsColor : TeamsPalette.avatarTint(row.message.senderName)
+            tint.withAlphaComponent(0.16).setFill()
             avatar.fill()
             let name = initials(for: row.message.senderName) as NSString
             let attributes: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: TeamsPalette.brandNS
+                .font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: tint
             ]
             let size = name.size(withAttributes: attributes)
             name.draw(at: NSPoint(x: avatar.midX - size.width / 2, y: avatar.midY - size.height / 2), withAttributes: attributes)
@@ -394,8 +491,8 @@ private final class MessageCell: NSTableCellView {
             let button = NSButton(title: "", target: self, action: #selector(toggleChip))
             button.isBordered = false
             button.wantsLayer = true
-            button.layer?.cornerRadius = 11
-            button.font = .systemFont(ofSize: 12)
+            button.layer?.cornerRadius = 12
+            button.font = .systemFont(ofSize: 13, weight: .medium)
             addSubview(button)
             chips.append(button)
         }
@@ -406,18 +503,52 @@ private final class MessageCell: NSTableCellView {
             let mine = reaction.contains(userID: currentUser)
             chip.tag = i
             chip.isEnabled = !add.isHidden
-            chip.title = "\(reaction.emoji) \(reaction.count)"
-            chip.toolTip = reaction.reactors.map(\.displayName).joined(separator: ", ")
-            chip.setAccessibilityLabel(chip.title + (mine ? ", reacted by you" : ""))
-            chip.layer?.backgroundColor = (mine ? TeamsPalette.brandTintNS : TeamsPalette.canvasNS).cgColor
-            chip.layer?.borderColor = (mine ? TeamsPalette.brandNS : TeamsPalette.cardBorderNS).cgColor
+            let count = reaction.count > 99 ? "99+" : String(reaction.count)
+            chip.title = reaction.count == 1 ? reaction.emoji : "\(reaction.emoji) \(count)"
+            let names = reaction.reactors.map { $0.userID == currentUser ? "You" : $0.displayName }.joined(separator: ", ")
+            chip.toolTip = names
+            chip.setAccessibilityLabel("\(reaction.emoji), \(reaction.count), \(names)")
+            chip.contentTintColor = mine ? TeamsPalette.brandNS : .labelColor
+            chip.layer?.backgroundColor = (mine ? TeamsPalette.brandTintNS : TeamsPalette.cardNS).cgColor
+            chip.layer?.borderColor = (mine ? TeamsPalette.brandNS : NSColor.separatorColor).cgColor
             chip.layer?.borderWidth = 1
-            let width = MessageLayout.chipWidth
-            let column = CGFloat(i % layout.reactionColumns)
-            let line = CGFloat(i / layout.reactionColumns)
-            let x = layout.outgoing ? layout.bubble.maxX - (column + 1) * width : layout.bubble.minX + column * width
-            chip.frame = NSRect(x: x, y: layout.bubble.maxY + 3 + line * 26, width: width - 4, height: 22)
+            chip.frame = layout.chipFrames[i]
         }
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard let layoutInfo, !add.isHidden else { return }
+        let beside = layoutInfo.outgoing ? add.frame.minX : bounds.width - add.frame.maxX
+        let above = header.frame.width - header.intrinsicContentSize.width - 12
+        let useHeader = above >= 168
+        let count = useHeader ? 6 : min(6, Int((beside - 8) / 28))
+        guard count > 0, let control = reactionPicker(quickCount: count) else { return }
+        let strip: NSHostingView<ReactionPicker>
+        if let quickReactions {
+            strip = quickReactions
+            strip.rootView = control
+        } else {
+            strip = NSHostingView(rootView: control)
+            strip.sizingOptions = []
+            addSubview(strip)
+            quickReactions = strip
+        }
+        let width = CGFloat(count * 28)
+        let x: CGFloat
+        if useHeader {
+            let start = layoutInfo.outgoing ? layoutInfo.bubble.minX : layoutInfo.bubble.maxX - width
+            let left = layoutInfo.outgoing ? header.frame.minX : header.frame.maxX - above
+            x = min(max(start, left), left + above - width)
+        } else {
+            x = layoutInfo.outgoing ? add.frame.minX - width : add.frame.maxX
+        }
+        let y = useHeader ? header.frame.midY : add.frame.midY
+        strip.frame = NSRect(x: x, y: y - 14, width: width, height: 28)
+        strip.isHidden = false
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        quickReactions?.isHidden = true
     }
 
     @objc private func replyInThread() {
@@ -429,26 +560,33 @@ private final class MessageCell: NSTableCellView {
     }
 
     @objc private func toggleChip(_ sender: NSButton) {
-        guard let message = row?.message, message.reactions.indices.contains(sender.tag) else { return }
-        timeline?.workspace.toggleReaction(emoji: message.reactions[sender.tag].emoji, on: message.messageID, in: message.key.chatID)
+        guard let timeline, let message = row?.message, message.key.conversationKey == timeline.conversation.key,
+              message.reactions.indices.contains(sender.tag) else { return }
+        timeline.workspace.toggleReaction(emoji: message.reactions[sender.tag].emoji, on: message.messageID, in: message.key.chatID)
     }
 
     @objc private func addReaction() {
-        guard let message = row?.message, let workspace = timeline?.workspace else { return }
-        let menu = NSMenu()
-        for emoji in ReactionPalette.quickEmojis {
-            let item = menu.addItem(withTitle: emoji, action: #selector(pickReaction), keyEquivalent: "")
-            item.target = self
-            item.representedObject = message.key
-            if message.reactions.contains(where: { $0.emoji == emoji && $0.contains(userID: workspace.profile.userID) }) {
-                item.state = .on
-            }
-        }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: add.bounds.height), in: add)
+        guard let content = reactionPicker(quickCount: 0) else { return }
+        picker?.close()
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.animates = false
+        let host = NSHostingController(rootView: content)
+        popover.contentViewController = host
+        popover.contentSize = host.view.fittingSize
+        picker = popover
+        popover.show(relativeTo: add.bounds, of: add, preferredEdge: .maxY)
     }
 
-    @objc private func pickReaction(_ sender: NSMenuItem) {
-        guard let message = row?.message, sender.representedObject as? MessageKey == message.key else { return }
-        timeline?.workspace.toggleReaction(emoji: sender.title, on: message.messageID, in: message.key.chatID)
+    private func reactionPicker(quickCount: Int) -> ReactionPicker? {
+        guard let message = row?.message, message.key.conversationKey == timeline?.conversation.key,
+              let workspace = timeline?.workspace else { return nil }
+        let selected = message.reactions.filter { $0.contains(userID: workspace.profile.userID) }.map(\.emoji)
+        let key = message.key
+        return ReactionPicker(quickCount: quickCount, selected: Set(selected)) { [weak self, weak workspace] emoji in
+            guard let self, let workspace, self.timeline?.workspace === workspace, self.row?.id == key else { return }
+            self.picker?.close()
+            workspace.toggleReaction(emoji: emoji, on: key.messageID, in: key.chatID)
+        }
     }
 }

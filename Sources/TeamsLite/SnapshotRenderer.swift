@@ -14,7 +14,7 @@ enum SnapshotRenderer {
             await coordinator.loadAll()
             if let cedar = coordinator.orderedWorkspaces.first {
                 cedar.setDraftText(
-                    "Checking warm switch numbers now — will follow up shortly.",
+                    "Of course, I’ll bring it along.",
                     for: ChatID("dm-elena")
                 )
                 if section == .chat || section == .channels {
@@ -46,7 +46,6 @@ enum SnapshotRenderer {
         hostingView.frame = rect
         window.contentView = hostingView
 
-        // Wait for SwiftUI and NSTableView to finish layout.
         for _ in 0..<6 {
             hostingView.layoutSubtreeIfNeeded()
             hostingView.displayIfNeeded()
