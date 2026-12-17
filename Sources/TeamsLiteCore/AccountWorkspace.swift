@@ -12,7 +12,14 @@ public final class AccountWorkspace: Identifiable {
     public private(set) var connectionState: WorkspaceConnectionState = .connected
     public private(set) var conversations: [Conversation] = []
     public private(set) var messagesByChat: [ChatID: [ChatMessage]] = [:]
-    public var selectedChatID: ChatID?
+    @ObservationIgnored private var lastViewed: [WorkspaceSection: ChatID] = [:]
+    public private(set) var selectedChatID: ChatID? {
+        didSet {
+            guard let chat = selectedConversation else { return }
+            lastViewed[chat.section] = chat.chatID
+            if chat.kind != .channel { lastViewed[.chat] = chat.chatID }
+        }
+    }
     public var selectedThreadRootIDByChat: [ChatID: MessageID] {
         draftsByChat.compactMapValues(\.replyingToMessageID)
     }
@@ -67,7 +74,7 @@ public final class AccountWorkspace: Identifiable {
     @ObservationIgnored private var lastChatRefresh: Date?
     @ObservationIgnored private var draftSave: Task<Void, Never>?
     @ObservationIgnored private var loadingChats = Set<ChatID>()
-    @ObservationIgnored private var photos: [UserID: Task<Data?, Never>] = [:]
+    @ObservationIgnored private var photos: [GraphChatService.PhotoID: Task<Data?, Never>] = [:]
     public private(set) var canLoadPhotos = false
     @ObservationIgnored private var eventStreamTask: Task<Void, Never>?
     @ObservationIgnored var activeTasks: [UUID: Task<Bool, Never>] = [:]
@@ -117,11 +124,20 @@ public final class AccountWorkspace: Identifiable {
     }
 
     public func profilePhoto(for userID: UserID) async -> Data? {
+        await photo(for: .user(userID))
+    }
+
+    public func teamPhoto(for teamID: String) async -> Data? {
+        guard supportsChannels else { return nil }
+        return await photo(for: .team(teamID))
+    }
+
+    private func photo(for id: GraphChatService.PhotoID) async -> Data? {
         guard canLoadPhotos, !isSignedOut, let graph = service as? GraphChatService else { return nil }
-        if photos[userID] == nil {
-            photos[userID] = Task { try? await graph.profilePhoto(for: userID) }
+        if photos[id] == nil {
+            photos[id] = Task { try? await graph.photo(for: id) }
         }
-        let data = await photos[userID]?.value
+        let data = await photos[id]?.value
         return isSignedOut || Task.isCancelled ? nil : data
     }
 
@@ -423,7 +439,7 @@ public final class AccountWorkspace: Identifiable {
     }
 
     public func refreshChatsIfStale() async {
-        guard activeSection == .chat, isWorkAccount, let lastChatRefresh,
+        guard activeSection.isChat, isWorkAccount, let lastChatRefresh,
               Date().timeIntervalSince(lastChatRefresh) >= 60 else { return }
         await refresh()
     }
@@ -456,6 +472,7 @@ public final class AccountWorkspace: Identifiable {
             let channels = try await service.listChannels(accountID: accountID, sessionGeneration: generation)
             guard !isSignedOut, sessionGeneration == generation else { return }
             channelErrorMessage = nil
+            canLoadPhotos = !isDemoService
             // Prefer a native conversation when both services return the same channel.
             var chats = conversations.filter { !GraphChatService.isChannel($0.chatID) }
             let indices = Dictionary(uniqueKeysWithValues: chats.enumerated().map { ($0.element.chatID.rawValue, $0.offset) })
@@ -464,13 +481,15 @@ public final class AccountWorkspace: Identifiable {
                 if let index = indices[rawID] {
                     chats[index].title = channel.title
                     chats[index].subtitle = channel.subtitle
+                    chats[index].teamID = channel.teamID
                 } else {
                     chats.append(channel)
                 }
             }
             setConversations(chats)
             persistCacheIfConfigured()
-            if selectedConversation == nil, let first = conversations.first {
+            if activeSection == .chat, selectedConversation == nil, let first = conversations.first {
+                if first.kind == .channel { activeSection = .channels }
                 selectedChatID = first.chatID
                 await fetchMessages(for: Destination(
                     accountID: accountID, sessionGeneration: generation, chatID: first.chatID
@@ -510,9 +529,24 @@ public final class AccountWorkspace: Identifiable {
         }
     }
 
-    public func selectConversation(_ chatID: ChatID) {
+    public func showSection(_ section: WorkspaceSection) {
         guard !isSignedOut else { return }
-        guard conversationIndexByChatID[chatID] != nil else { return }
+        activeSection = section
+        guard section.isChat else { return }
+        let previous = lastViewed[section].flatMap { conversation(for: $0) }
+        if let previous, section.includes(previous) {
+            selectConversation(previous.chatID)
+        } else {
+            selectedChatID = nil
+        }
+        if section == .channels && needsChannelRefresh {
+            Task { await loadChannels() }
+        }
+    }
+
+    public func selectConversation(_ chatID: ChatID) {
+        guard !isSignedOut, let chat = conversation(for: chatID) else { return }
+        if !activeSection.includes(chat) { activeSection = chat.section }
         canLoadPhotos = !isDemoService
         if selectedChatID != chatID { lastErrorMessage = nil }
         selectedChatID = chatID
@@ -713,6 +747,7 @@ public final class AccountWorkspace: Identifiable {
                 if conversation.kind == .channel {
                     if conversation.title == "Channel" { updated.title = existing.title }
                     updated.subtitle = conversation.subtitle ?? existing.subtitle
+                    updated.teamID = conversation.teamID ?? existing.teamID
                 }
                 if conversation.usesSenderNames == true && existing.usesSenderNames == true {
                     updated.title = existing.title
@@ -728,7 +763,7 @@ public final class AccountWorkspace: Identifiable {
                    existing.title != profile.userDisplayName { updated.title = existing.title }
                 return updated
             } + cachedChannels)
-            if selectedConversation == nil { selectedChatID = initialChatID }
+            if activeSection == .chat, selectedConversation == nil { selectedChatID = initialChatID }
             connectionState = .connected
             canLoadPhotos = !isDemoService
             lastErrorMessage = nil
@@ -761,6 +796,7 @@ public final class AccountWorkspace: Identifiable {
         messagesByChat.removeAll()
         timelineCacheByChat.removeAll()
         selectedChatID = nil
+        lastViewed.removeAll()
         draftsByChat.removeAll()
         scrollAnchorsByChat.removeAll()
         unseenBelowCountByChat.removeAll()

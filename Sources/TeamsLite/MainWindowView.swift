@@ -84,7 +84,7 @@ struct MainWindowView: View {
         switch workspace.activeSection {
         case .activity:
             ActivityView(coordinator: coordinator, workspace: workspace)
-        case .chat:
+        case .chat, .direct, .groups, .meetings, .channels:
             HStack(spacing: 0) {
                 SidebarView(
                     workspace: workspace,

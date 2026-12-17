@@ -262,9 +262,20 @@ public actor GraphChatService: ChatService {
         }
     }
 
-    func profilePhoto(for userID: UserID) async throws -> Data {
-        let user = userID == profile.userID ? ["me"] : ["users", userID.rawValue]
-        let url = try endpoint(user + ["photos", "64x64", "$value"])
+    enum PhotoID: Hashable, Sendable {
+        case user(UserID)
+        case team(String)
+    }
+
+    func photo(for id: PhotoID) async throws -> Data {
+        let url: URL
+        switch id {
+        case .user(let userID):
+            let user = userID == profile.userID ? ["me"] : ["users", userID.rawValue]
+            url = try endpoint(user + ["photos", "64x64", "$value"])
+        case .team(let teamID):
+            url = try endpoint(["teams", teamID, "photo", "$value"])
+        }
         return try await sendRequest("GET", url: url, headers: ["Accept": "image/*"])
     }
 
@@ -341,6 +352,7 @@ public actor GraphChatService: ChatService {
                     kind: .channel,
                     title: trimmed(channel.displayName) ?? channel.id,
                     subtitle: trimmed(team.displayName) ?? team.id,
+                    teamID: team.id,
                     lastActivityAt: Self.parseISO8601(channel.createdDateTime) ?? .distantPast
                 ))
             }

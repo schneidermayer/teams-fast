@@ -88,7 +88,7 @@ struct SearchOverlay: View {
         func open(_ index: Int) {
             guard items.indices.contains(index), items[index].open() else { return }
             onDismiss()
-            focusedTarget.wrappedValue = coordinator.selectedWorkspace?.activeSection == .chat ? .composer : nil
+            focusedTarget.wrappedValue = coordinator.selectedWorkspace?.activeSection.isChat == true ? .composer : nil
         }
 
         return ZStack {

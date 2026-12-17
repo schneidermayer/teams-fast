@@ -120,9 +120,10 @@ struct TeamsLiteCommands: Commands {
 
             Divider()
 
-            ForEach(Array(WorkspaceSection.allCases.enumerated()), id: \.element.id) { index, section in
+            let shortcuts: [WorkspaceSection] = [.activity, .chat, .calendar, .mail, .calls, .direct, .groups, .meetings, .channels]
+            ForEach(Array(shortcuts.enumerated()), id: \.element.id) { index, section in
                 Button("Go to \(section.title)") {
-                    coordinator.selectedWorkspace?.activeSection = section
+                    coordinator.selectedWorkspace?.showSection(section)
                 }
                 .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: [.command, .option])
             }

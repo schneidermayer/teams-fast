@@ -104,8 +104,10 @@ struct TimelineView: View {
         HStack(spacing: 10) {
             if conversation.kind == .direct {
                 ProfileAvatar(workspace: workspace, userID: conversation.peerID, name: conversation.title, size: 32)
+            } else if conversation.kind == .channel {
+                ChannelPicture(workspace: workspace, channel: conversation, size: 34)
             } else {
-                Image(systemName: conversation.kind.symbolName)
+                Image(systemName: conversation.isMeeting ? "video" : conversation.kind.symbolName)
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(TeamsPalette.brand)
                     .frame(width: 32, height: 32)

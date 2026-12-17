@@ -2,7 +2,7 @@
 
 In the [installed app](../README.md), choose **Accounts → Connect Work Account (Preview)**. Sign in separately for each organization. For a guest account, enter its tenant ID or domain under **Sign-in settings**. Uncheck **Allow sending, reactions, and editing** for read-only access.
 
-- **Chat** starts from local data. Press ⌘R for updates. Once refreshed, Chat checks for updates when you return if the last refresh was over a minute ago. Use the refresh button in **Channels** to rediscover teams.
+- **Recent** starts from local data. Press ⌘R for updates. Once refreshed, teams-lite checks for updates when you return if the last refresh was over a minute ago. Use the refresh button in **Channels** to rediscover teams. Channels use their team’s picture or initials.
 - **Calendar** loads events around the displayed dates. Invitations and RSVPs can notify attendees.
 - **Mail** loads one folder at a time. Selecting unread mail marks it read when editing is enabled. Check recipients before sending.
 - **Calls** opens [Microsoft Teams](https://learn.microsoft.com/en-us/microsoftteams/platform/concepts/build-and-test/deep-link-workflow) after confirmation. Check the account in Teams before joining.

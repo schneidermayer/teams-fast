@@ -4,6 +4,40 @@ import Testing
 
 @Suite("Navigation, Quick Switcher, and Drafts")
 struct NavigationAndDraftTests {
+    @Test("Sidebar sections separate chats, remember selections per account and preserve drafts")
+    @MainActor
+    func sidebarSections() async throws {
+        let (app, _) = AppCoordinator.makeDemoCoordinator()
+        await app.loadAll()
+        let cedar = app.orderedWorkspaces[0], harbor = app.orderedWorkspaces[1]
+        let chats = cedar.conversations
+        #expect(chats.filter(WorkspaceSection.chat.includes).map(\.section) == [.direct, .groups, .meetings])
+        #expect(chats.filter(WorkspaceSection.groups.includes).map(\.title) == ["Release Triage"])
+        #expect(chats.filter(WorkspaceSection.meetings.includes).map(\.title) == ["Weekly Engineering Sync"])
+        #expect(chats.filter(WorkspaceSection.channels.includes).count == 2)
+
+        cedar.showSection(.direct)
+        #expect(cedar.selectedConversation?.kind == .direct)
+        cedar.showSection(.groups)
+        #expect(cedar.selectedChatID == nil)
+        let group = ChatID("grp-release")
+        cedar.selectConversation(group)
+        cedar.setDraftText("Unsent", for: group)
+        cedar.showSection(.channels)
+        cedar.selectConversation(ChatID("general"))
+        cedar.showSection(.mail)
+        cedar.showSection(.groups)
+        #expect(cedar.selectedChatID == group)
+        #expect(cedar.draft(for: group).text == "Unsent")
+        cedar.showSection(.channels)
+        #expect(cedar.selectedChatID == ChatID("general"))
+        harbor.showSection(.channels)
+        #expect(harbor.selectedChatID == nil)
+        cedar.showSection(.chat)
+        #expect(cedar.selectedChatID == group)
+        #expect(await cedar.teamPhoto(for: "offline") == nil)
+    }
+
     @Test("⌘K opens channel, thread reply attaches to parent, and previous chat draft survives")
     @MainActor
     func quickSwitchChannelThreadReplyPreservesDraft() async throws {
@@ -23,6 +57,7 @@ struct NavigationAndDraftTests {
         #expect(match.destination.chatID == general)
         #expect(coordinator.openDestination(match.destination))
         #expect(cedar.selectedChatID == general)
+        #expect(cedar.activeSection == .channels)
 
         cedar.setReplyingTo(m1, for: general)
         cedar.setDraftText("Thread reply from ⌘K test", for: general)

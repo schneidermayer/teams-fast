@@ -65,21 +65,15 @@ extension AccountBadgeTone {
 extension WorkspaceSection {
     var symbolName: String {
         switch self {
-        case .activity: return "bell"
-        case .chat: return "bubble.left.and.bubble.right"
-        case .calendar: return "calendar"
-        case .mail: return "envelope"
-        case .calls: return "phone"
-        }
-    }
-
-    var filledSymbolName: String {
-        switch self {
-        case .activity: return "bell.fill"
-        case .chat: return "bubble.left.and.bubble.right.fill"
-        case .calendar: return "calendar"
-        case .mail: return "envelope.fill"
-        case .calls: return "phone.fill"
+        case .activity: "bell"
+        case .chat: "clock"
+        case .direct: "person"
+        case .groups: "person.2"
+        case .meetings: "video"
+        case .channels: "number.square"
+        case .calendar: "calendar"
+        case .mail: "envelope"
+        case .calls: "phone"
         }
     }
 }
@@ -204,6 +198,37 @@ struct ProfileAvatar: View {
         .task(id: workspace.canLoadPhotos ? userID : nil) {
             image = nil
             guard let userID, let data = await workspace.profilePhoto(for: userID), !Task.isCancelled else { return }
+            image = NSImage(data: data)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+struct ChannelPicture: View {
+    let workspace: AccountWorkspace
+    let channel: Conversation
+    let size: CGFloat
+    @State private var image: NSImage?
+
+    var body: some View {
+        let name = channel.subtitle ?? channel.iconPairedTitle
+        let colors = [TeamsPalette.brand, Color.teal, .purple, .indigo, .brown, .blue]
+        let color = colors[name.utf8.reduce(0) { $0 + Int($1) } % colors.count]
+        ZStack {
+            if let image {
+                Image(nsImage: image).resizable().scaledToFill()
+            } else {
+                Rectangle().fill(color.gradient)
+                Text(initials(for: name))
+                    .font(.system(size: size * 0.4, weight: .semibold)).foregroundStyle(.white)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: size * 0.22))
+        .task(id: workspace.canLoadPhotos ? channel.teamID : nil) {
+            image = nil
+            guard let teamID = channel.teamID, let data = await workspace.teamPhoto(for: teamID),
+                  !Task.isCancelled else { return }
             image = NSImage(data: data)
         }
         .accessibilityHidden(true)

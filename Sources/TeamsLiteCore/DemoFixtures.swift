@@ -105,6 +105,7 @@ public enum DemoFixtures {
         let accountID = profile.id
         let dmElena = ChatID("dm-elena")
         let grpRelease = ChatID("grp-release")
+        let sync = ChatID("meeting_weekly-sync")
         let chGeneral = ChatID("general")
         let chDesign = ChatID("design-crit")
 
@@ -212,6 +213,14 @@ public enum DemoFixtures {
                 lastReadMessageID: MessageID("r3")
             ),
             Conversation(
+                key: ConversationKey(accountID: accountID, chatID: sync),
+                kind: .group,
+                title: "Weekly Engineering Sync",
+                subtitle: "Meeting chat",
+                participants: ["Elena Novak", "Mei Chen", profile.userDisplayName],
+                lastActivityAt: baseDate.addingTimeInterval(-32 * 60)
+            ),
+            Conversation(
                 key: ConversationKey(accountID: accountID, chatID: chGeneral),
                 kind: .channel,
                 title: "#general",
@@ -239,6 +248,8 @@ public enum DemoFixtures {
             messagesByChat: [
                 dmElena: elenaMessages,
                 grpRelease: releaseMessages,
+                sync: [msg(accountID, sync, "s1", "Mei Chen", false,
+                           "Can we start with the launch checklist today?", offsetMinutes: -32)],
                 chGeneral: generalMessages,
                 chDesign: designMessages,
             ],

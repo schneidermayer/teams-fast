@@ -118,6 +118,7 @@ public actor TeamsNativeChatService: ChatService {
         var result = Conversation(
             key: ConversationKey(accountID: profile.id, chatID: chatID),
             kind: kind, title: title, subtitle: subtitle,
+            teamID: kind == .channel ? trimmed(chat.threadProperties?.groupId) : nil,
             participants: members.compactMap { memberNames[$0] },
             lastActivityAt: message?.date ?? .distantPast,
             unreadCount: unread ? 1 : 0, peerID: peer, preview: preview

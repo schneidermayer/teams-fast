@@ -109,6 +109,56 @@ struct GraphMessagingTests {
         #expect(transport.recordedRequests().count == 5)
     }
 
+    @Test("Visible channels share their team photo without colliding with user photos")
+    @MainActor
+    func teamPhotos() async throws {
+        let transport = MockHTTPTransport { request in
+            let url = try #require(request.url)
+            #expect(request.httpMethod == "GET")
+            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-graph")
+            let body: String
+            switch url.path {
+            case "/v1.0/me/joinedTeams":
+                body = #"{"value":[{"id":"current","displayName":"Team"}]}"#
+            case "/v1.0/teams/current/channels":
+                body = #"{"value":[{"id":"general"},{"id":"news"}]}"#
+            case "/v1.0/teams/current/channels/general/messages":
+                body = #"{"value":[]}"#
+            case "/v1.0/teams/current/photo/$value":
+                #expect(request.value(forHTTPHeaderField: "Accept") == "image/*")
+                body = "team"
+            case "/v1.0/me/photos/64x64/$value":
+                body = "user"
+            default:
+                Issue.record("Unexpected Graph request \(url)")
+                throw URLError(.badURL)
+            }
+            return (Data(body.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+
+        let app = AppCoordinator()
+        let workspace = app.addAccount(profile: profile, service: try service(transport))
+        func photoCount() -> Int {
+            transport.recordedRequests().filter { $0.url?.lastPathComponent == "$value" }.count
+        }
+        #expect(await workspace.teamPhoto(for: "current") == nil)
+        #expect(transport.recordedRequests().isEmpty)
+        await workspace.loadChannels()
+        let data = try JSONEncoder().encode(workspace.conversations)
+        let channels = try JSONDecoder().decode([Conversation].self, from: data)
+        #expect(channels.map(\.teamID) == ["current", "current"])
+        #expect(photoCount() == 0)
+        async let general = workspace.teamPhoto(for: "current")
+        async let news = workspace.teamPhoto(for: "current")
+        let photos = await [general, news]
+        #expect(photos == [Data("team".utf8), Data("team".utf8)])
+        #expect(await workspace.profilePhoto(for: profile.userID) == Data("user".utf8))
+        #expect(await workspace.teamPhoto(for: "current") == Data("team".utf8))
+        app.removeAccount(profile.id)
+        #expect(await workspace.teamPhoto(for: "current") == nil)
+        #expect(photoCount() == 2)
+    }
+
     @Test("Channel discovery, expanded replies, pagination, sends and reactions use persisted team and channel IDs")
     func channelThreads() async throws {
         let channelPath = "/v1.0/teams/team-a/channels/19:rd@thread.tacv2/messages"

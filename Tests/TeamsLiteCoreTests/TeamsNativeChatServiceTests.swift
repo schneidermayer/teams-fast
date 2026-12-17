@@ -221,7 +221,7 @@ extension TeamsNativeChatServiceTests {
                   {"id":"19:group@thread.v2","type":"Conversation","members":[
                     {"mri":"8:orgid:ava","displayName":"Ava"},{"mri":"8:orgid:ben","friendlyname":"Ben"},
                     {"id":"8:orgid:cat","displayName":"Cat"}]},
-                  {"id":"19:team@thread.tacv2","threadProperties":{"productThreadType":"TeamsChannel","topic":"Sales"}},
+                  {"id":"19:team@thread.tacv2","threadProperties":{"productThreadType":"TeamsChannel","topic":"Sales","groupId":"team-id"}},
                   {"id":"19:meeting_abc@thread.tacv2","threadProperties":{"productThreadType":"Meeting","topic":"Sync"}}
                 ],"_metadata":{"backwardLink":"https://eu-prod.asyncgw.teams.microsoft.com/v1/users/ME/conversations?page=2"}}
                 """#, 200)
@@ -236,6 +236,7 @@ extension TeamsNativeChatServiceTests {
         let all = try await service.listConversations(accountID: service.profile.id, sessionGeneration: SessionGeneration())
         #expect(all.map(\.title) == ["One", "Ben, Cat", "Sales", "Sync"])
         #expect(all.map(\.kind) == [.direct, .group, .channel, .group])
+        #expect(all.map(\.teamID) == [nil, nil, "team-id", nil])
     }
 
     @Test("Sparse rosters resolve peers and previews without opening every chat")

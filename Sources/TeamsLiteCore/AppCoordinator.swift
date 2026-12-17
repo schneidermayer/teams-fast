@@ -74,7 +74,7 @@ public final class AppCoordinator {
                 guard let self else { return false }
                 guard self.isWindowActive else { return false }
                 guard self.selectedAccountID == key.accountID else { return false }
-                return self.selectedWorkspace?.activeSection == .chat && self.selectedWorkspace?.selectedChatID == key.chatID
+                return self.selectedWorkspace?.activeSection.isChat == true && self.selectedWorkspace?.selectedChatID == key.chatID
             },
             onAlert: { [weak self] alert in
                 guard let self else { return }
@@ -214,7 +214,6 @@ public final class AppCoordinator {
         }
 
         selectedAccountID = destination.accountID
-        workspace.activeSection = .chat
         workspace.selectConversation(destination.chatID)
         if let targetMessageID = destination.targetMessageID {
             let key = MessageKey(

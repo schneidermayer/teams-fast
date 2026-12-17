@@ -1,22 +1,20 @@
 import Foundation
 
 public enum WorkspaceSection: String, CaseIterable, Sendable, Identifiable {
-    case activity
-    case chat
-    case calendar
-    case mail
-    case calls
+    case activity, chat, direct, groups, meetings, channels, calendar, mail, calls
 
     public var id: String { rawValue }
+    public var title: String { self == .chat ? "Recent" : rawValue.capitalized }
 
-    public var title: String {
+    public var isChat: Bool {
         switch self {
-        case .activity: return "Activity"
-        case .chat: return "Chat"
-        case .calendar: return "Calendar"
-        case .mail: return "Mail"
-        case .calls: return "Calls"
+        case .chat, .direct, .groups, .meetings, .channels: true
+        default: false
         }
+    }
+
+    public func includes(_ conversation: Conversation) -> Bool {
+        self == .chat ? conversation.kind != .channel : self == conversation.section
     }
 }
 
@@ -77,6 +75,14 @@ public struct Conversation: Equatable, Sendable, Identifiable, Codable {
     public var id: ConversationKey { key }
     public var chatID: ChatID { key.chatID }
     public var isMeeting: Bool { kind == .group && (chatID.rawValue.contains("meeting_") || subtitle == "Meeting chat") }
+    public var section: WorkspaceSection {
+        switch kind {
+        case .direct: .direct
+        case .group: isMeeting ? .meetings : .groups
+        case .channel: .channels
+        }
+    }
+
     var usesSenderNames: Bool?
 
     static func groupTitle(_ names: [String]) -> String {
@@ -87,6 +93,7 @@ public struct Conversation: Equatable, Sendable, Identifiable, Codable {
     public let kind: ConversationKind
     public var title: String
     public var subtitle: String?
+    public var teamID: String?
     public let peerID: UserID?
     public let preview: String?
     public var callRecipients: [String]?
@@ -100,6 +107,7 @@ public struct Conversation: Equatable, Sendable, Identifiable, Codable {
         kind: ConversationKind,
         title: String,
         subtitle: String? = nil,
+        teamID: String? = nil,
         participants: [String] = [],
         lastActivityAt: Date,
         unreadCount: Int = 0,
@@ -112,6 +120,7 @@ public struct Conversation: Equatable, Sendable, Identifiable, Codable {
         self.kind = kind
         self.title = title
         self.subtitle = subtitle
+        self.teamID = teamID
         self.participants = participants
         self.lastActivityAt = lastActivityAt
         self.unreadCount = unreadCount

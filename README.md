@@ -23,7 +23,8 @@ Type `@` in a message and choose a person with Return or Tab. Activity lists men
 | ⌘E or ⌘F | Search loaded chats, people, messages, mail and meetings |
 | ⇧⌘F | Search across accounts |
 | ⌘K | Jump to a chat or channel |
-| ⌥⌘1–5 | Activity, Chat, Calendar, Mail, Calls |
+| ⌥⌘1–5 | Activity, Recent, Calendar, Mail, Calls |
+| ⌥⌘6–9 | Direct, Groups, Meetings, Channels |
 | ⌘1–9 | Switch accounts |
 | ⌥⌘↓ or ⌥⌘↑ | Next or previous unread conversation |
 | ⇧⌘R | Mark the current chat read locally |

@@ -75,91 +75,58 @@ struct TeamsAppRailView: View {
     let workspace: AccountWorkspace?
 
     var body: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 2) {
             ForEach(WorkspaceSection.allCases) { section in
-                railButton(for: section)
-            }
-
-            Spacer()
-
-            Button {
-                coordinator.isConnectAccountPresented = true
-            } label: {
-                VStack(spacing: 3) {
-                    Image(systemName: "plus.circle")
-                        .font(.system(size: 18))
-                        .foregroundStyle(.secondary)
-                    Text("Account")
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(.secondary)
+                if section == .calendar { Divider().padding(.horizontal, 12) }
+                item(section.title, icon: section.symbolName,
+                     selected: workspace?.activeSection == section, badge: badgeCount(for: section)) {
+                    workspace?.showSection(section)
                 }
-                .frame(width: 58, height: 48)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .help("Connect Work Account (Preview)")
-            .accessibilityLabel("Connect work account")
+            Spacer(minLength: 2)
+            item("Account", icon: "plus.circle") { coordinator.isConnectAccountPresented = true }
+                .help("Connect work account")
         }
-        .padding(.vertical, 8)
-        .frame(width: 64)
+        .padding(.vertical, 6)
+        .frame(width: 72)
         .background(TeamsPalette.chrome)
     }
 
-    private func railButton(for section: WorkspaceSection) -> some View {
-        let isActive = workspace?.activeSection == section
-        let badge = badgeCount(for: section)
-
-        return Button {
-            workspace?.activeSection = section
-        } label: {
-            ZStack(alignment: .leading) {
-                if isActive {
-                    RoundedRectangle(cornerRadius: 2, style: .continuous)
-                        .fill(TeamsPalette.brand)
-                        .frame(width: 3, height: 28)
-                        .padding(.leading, 2)
-                }
-
-                VStack(spacing: 3) {
-                    ZStack(alignment: .topTrailing) {
-                        Image(systemName: isActive ? section.filledSymbolName : section.symbolName)
-                            .font(.system(size: 17, weight: isActive ? .semibold : .regular))
-                            .foregroundStyle(isActive ? TeamsPalette.brand : .secondary)
-                            .frame(width: 26, height: 22)
-
-                        CountBadge(count: badge, color: .red).offset(x: 9, y: -4)
+    private func item(_ title: String, icon: String, selected: Bool = false, badge: Int = 0,
+                      action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: icon)
+                    .symbolVariant(selected ? .fill : .none)
+                    .font(.system(size: 17))
+                    .frame(height: 21)
+                    .overlay(alignment: .topTrailing) {
+                        CountBadge(count: badge, color: .red).offset(x: 13, y: -4)
                     }
-
-                    Text(section.title)
-                        .font(.system(size: 10, weight: isActive ? .semibold : .medium))
-                        .foregroundStyle(isActive ? TeamsPalette.brand : .secondary)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 6)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(isActive ? TeamsPalette.brand.opacity(0.10) : Color.clear)
-                        .padding(.horizontal, 5)
-                )
+                Text(title).font(.system(size: 10.5, weight: selected ? .semibold : .medium))
             }
-            .frame(width: 64, height: 50)
+            .foregroundStyle(selected ? TeamsPalette.brand : .secondary)
+            .frame(maxWidth: .infinity, minHeight: 40, maxHeight: 51)
+            .background(selected ? TeamsPalette.brandTint : .clear, in: RoundedRectangle(cornerRadius: 7))
+            .padding(.horizontal, 5)
+            .overlay(alignment: .leading) {
+                if selected { Capsule().fill(TeamsPalette.brand).frame(width: 3, height: 28) }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(section.title)\(badge > 0 ? ", \(badge) unread" : "")\(isActive ? ", selected" : "")")
+        .accessibilityLabel(badge > 0 ? "\(title), \(badge) unread" : title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func badgeCount(for section: WorkspaceSection) -> Int {
         guard let workspace else { return 0 }
         switch section {
-        case .activity:
-            return coordinator.alerts.filter { $0.destination.accountID == workspace.accountID }.count
-        case .chat:
-            return workspace.totalUnreadCount
-        case .calendar, .calls:
-            return 0
-        case .mail:
-            return workspace.totalUnreadMailCount
+        case .activity: return coordinator.alerts.filter { $0.destination.accountID == workspace.accountID }.count
+        case .mail: return workspace.totalUnreadMailCount
+        case .direct, .groups, .meetings, .channels:
+            return workspace.conversations.reduce(0) { $0 + (section.includes($1) ? $1.unreadCount : 0) }
+        default: return 0
         }
     }
 }

@@ -17,10 +17,16 @@ enum SnapshotRenderer {
                     "Checking warm switch numbers now — will follow up shortly.",
                     for: ChatID("dm-elena")
                 )
-                cedar.selectConversation(ChatID("general"))
-                cedar.activeSection = section
+                if section == .chat || section == .channels {
+                    cedar.selectConversation(ChatID("general"))
+                } else {
+                    cedar.showSection(section)
+                    if let chat = cedar.conversations.first(where: section.includes) {
+                        cedar.selectConversation(chat.chatID)
+                    }
+                }
             }
-            if section == .chat || section == .activity {
+            if section == .chat || section == .channels || section == .activity {
                 await coordinator.injectDemoMessageIntoOtherAccount()
                 try? await Task.sleep(for: .milliseconds(80))
             }
