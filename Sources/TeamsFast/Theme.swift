@@ -181,7 +181,7 @@ struct CountBadge: View {
     }
 }
 
-private struct PresenceBadge: View {
+struct PresenceBadge: View {
     let status: UserPresence
     let size: CGFloat
 

@@ -49,7 +49,7 @@ struct TeamsTopBarView: View {
                 .menuStyle(.borderlessButton).fixedSize()
             }
             if let workspace = coordinator.selectedWorkspace {
-                KeepGreenControl(workspace: workspace)
+                PresenceControl(workspace: workspace)
                     .id(ObjectIdentifier(workspace))
                 Button("Refresh", systemImage: "arrow.clockwise") {
                     Task { await workspace.refresh() }
@@ -95,27 +95,30 @@ struct TeamsTopBarView: View {
     }
 }
 
-private struct KeepGreenControl: View {
+private struct PresenceControl: View {
     let workspace: AccountWorkspace
     @State private var showingStatus = false
 
     var body: some View {
         let enabled = workspace.keepGreenEnabled
-        let error = workspace.keepGreenError
+        let error = workspace.statusError ?? workspace.keepGreenError
+        let status = workspace.ownPresence
         Button {
             showingStatus.toggle()
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: error != nil ? "exclamationmark.triangle.fill" : enabled ? "leaf.fill" : "leaf")
                     .foregroundStyle(error != nil ? Color.orange : enabled ? TeamsPalette.presenceOnline : Color.secondary)
-                Text("Keep green").font(.callout.weight(enabled ? .semibold : .regular))
+                Text(status == .unknown ? "Status" : status.title)
+                    .font(.callout.weight(enabled ? .semibold : .regular))
             }
             .fixedSize()
             .padding(.horizontal, 7).frame(height: 28)
             .background(enabled ? TeamsPalette.presenceOnline.opacity(0.13) : Color.clear, in: Capsule())
         }
         .help(error ?? "Manage availability in \(workspace.profile.displayName)")
-        .accessibilityValue(enabled ? "On" : "Off")
+        .accessibilityLabel("Set status")
+        .accessibilityValue(status.title)
         .popover(isPresented: $showingStatus, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
@@ -124,6 +127,31 @@ private struct KeepGreenControl: View {
                     VStack(alignment: .leading) {
                         Text(profile.userDisplayName).font(.headline)
                         Text(profile.displayName + " · " + workspace.ownPresence.title).foregroundStyle(.secondary)
+                    }
+                }
+                if workspace.canSetStatus {
+                    Divider()
+                    Text(workspace.isWorkAccount ? "Set Teams status for one hour" : "Set demo status")
+                        .font(.callout).foregroundStyle(.secondary)
+                    ForEach(UserPresence.selectable, id: \.self) { status in
+                        Button {
+                            Task { await workspace.setStatus(status) }
+                        } label: {
+                            HStack {
+                                PresenceBadge(status: status, size: 13)
+                                Text(status == .offline ? "Appear offline" : status.title)
+                                Spacer()
+                                if status == workspace.ownPresence { Image(systemName: "checkmark") }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(workspace.isSettingStatus)
+                    }
+                    HStack {
+                        Button("Reset status") { Task { await workspace.setStatus(nil) } }
+                            .disabled(workspace.isSettingStatus)
+                        if workspace.isSettingStatus { ProgressView().controlSize(.small) }
                     }
                 }
                 Divider()
@@ -136,8 +164,8 @@ private struct KeepGreenControl: View {
                     .disabled(workspace.isUpdatingKeepGreen || (!enabled && !workspace.canKeepGreen))
                     if workspace.isUpdatingKeepGreen { ProgressView().controlSize(.small) }
                 }
-                if let error {
-                    Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                ForEach([workspace.statusError, workspace.keepGreenError].compactMap { $0 }, id: \.self) { message in
+                    Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                         .textSelection(.enabled)
                 }
                 Text(explanation)
@@ -150,9 +178,9 @@ private struct KeepGreenControl: View {
 
     private var explanation: String {
         if !workspace.connectionState.isConnected { return "Reconnect this account to update your status." }
-        if !workspace.isWorkAccount { return "Simulates Available for this demo account only." }
-        if !workspace.canKeepGreen { return "Connect with editing and Presence.ReadWrite enabled to use Keep green." }
-        return "Requests Available while teams-fast runs, even in the background. Busy, Do not disturb and manual statuses take priority."
+        if !workspace.isWorkAccount { return "Manual status takes priority over Keep green in this demo." }
+        if !workspace.canKeepGreen { return "Reconnect with editing and status changes enabled to set your status or use Keep green." }
+        return "Manual status overrides Keep green. Stay signed in to Teams or enable Keep green to appear online."
     }
 }
 

@@ -9,6 +9,8 @@ public enum UserPresence: String, Sendable {
     case offline = "Offline"
     case unknown = "Status unknown"
 
+    public static let selectable: [Self] = [.available, .busy, .doNotDisturb, .beRightBack, .away, .offline]
+
     public var title: String { rawValue }
 
     init(availability: String?) {
@@ -34,11 +36,39 @@ extension AccountWorkspace {
         return graph.profile == profile && graph.configuration.canKeepGreen
     }
 
+    public var canSetStatus: Bool { connectionState.isConnected && canKeepGreen }
+
+    public func setStatus(_ status: UserPresence?) async {
+        guard canSetStatus, !isSettingStatus, status != .unknown else { return }
+        if let demo = service as? DemoChatService {
+            demoPreference = status
+            updateDemoPresence(demo)
+            return
+        }
+        guard let graph = service as? GraphChatService else { return }
+        let generation = sessionGeneration
+        isSettingStatus = true
+        statusError = nil
+        defer { isSettingStatus = false }
+        do {
+            try await graph.setPreferredPresence(status, accountID: accountID)
+            guard !isSignedOut, generation == sessionGeneration else { return }
+            await reloadOwnPresence()
+        } catch {
+            guard !isSignedOut, generation == sessionGeneration else { return }
+            statusError = "Could not update status. \(error.localizedDescription)"
+        }
+    }
+
+    private func updateDemoPresence(_ demo: DemoChatService) {
+        presenceByUser[profile.userID] = demoPreference ?? (keepGreenEnabled ? .available : demo.presence[profile.userID])
+    }
+
     public func setKeepGreen(_ enabled: Bool) async {
         guard canKeepGreen, !isUpdatingKeepGreen, enabled != keepGreenEnabled else { return }
         if let demo = service as? DemoChatService {
-            presenceByUser[profile.userID] = enabled ? .available : demo.presence[profile.userID]
             keepGreenEnabled = enabled
+            updateDemoPresence(demo)
             return
         }
         keepGreenTask?.cancel()
@@ -48,10 +78,15 @@ extension AccountWorkspace {
         keepGreenTask = task
         await task.value
         guard !isSignedOut, keepGreenError == nil else { return }
+        await reloadOwnPresence()
+    }
+
+    private func reloadOwnPresence() async {
+        presenceRevision += 1
         if canMonitorPresence && nextPresenceRefresh <= .now + .seconds(60) {
             nextPresenceRefresh = .now
             await refreshPresence()
-        } else if !enabled {
+        } else {
             presenceByUser[UserID(profile.userID.rawValue.lowercased())] = nil
         }
     }
@@ -103,7 +138,7 @@ extension AccountWorkspace {
     }
 
     public var canMonitorPresence: Bool {
-        (canLoadPhotos || keepGreenEnabled) && connectionState.isConnected &&
+        (canLoadPhotos || keepGreenEnabled || isSettingStatus) && connectionState.isConnected &&
             (service as? GraphChatService)?.configuration.canReadOwnPresence == true
     }
 
@@ -118,6 +153,7 @@ extension AccountWorkspace {
         guard canMonitorPresence, !Task.isCancelled, let graph = service as? GraphChatService,
               ContinuousClock.now >= nextPresenceRefresh else { return }
         let generation = sessionGeneration
+        let revision = presenceRevision
         nextPresenceRefresh = .now + .seconds(60)
         let peers = canLoadPhotos && graph.configuration.canReadPresence
             ? conversations.compactMap { $0.kind == .direct ? $0.peerID : nil } : []
@@ -125,6 +161,7 @@ extension AccountWorkspace {
         do {
             updated = try await graph.presence(accountID: accountID, userIDs: peers + [profile.userID])
         } catch {
+            guard revision == presenceRevision else { return }
             updated = [:]
             switch error {
             case ChatServiceError.rateLimited(let seconds):
@@ -134,7 +171,7 @@ extension AccountWorkspace {
             default: break
             }
         }
-        guard generation == sessionGeneration, !isSignedOut else { return }
+        guard revision == presenceRevision, generation == sessionGeneration, !isSignedOut else { return }
         guard !Task.isCancelled, connectionState.isConnected else {
             nextPresenceRefresh = .now
             return

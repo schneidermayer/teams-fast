@@ -69,7 +69,7 @@ struct ConnectWorkAccountSheet: View {
                 if !usesMicrosoftTeamsClient || authMode == .manualToken {
                     Toggle("Show online status", isOn: $includePresence)
                     if allowSend {
-                        Toggle("Allow Keep green to update my presence", isOn: $allowKeepGreen)
+                        Toggle("Allow status changes and Keep green", isOn: $allowKeepGreen)
                         Toggle("Sync chats marked as read with Teams", isOn: $syncReadState)
                     }
                 }

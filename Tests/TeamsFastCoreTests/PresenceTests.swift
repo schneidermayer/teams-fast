@@ -43,10 +43,56 @@ struct PresenceTests {
         #expect(harbor.keepGreenEnabled && harbor.ownPresence == .available)
         #expect(!cedar.keepGreenEnabled)
         #expect(harbor.presence(for: sara) == .away)
+        for status in UserPresence.selectable {
+            await harbor.setStatus(status)
+            #expect(harbor.ownPresence == status)
+            #expect(cedar.ownPresence == .available)
+        }
         await harbor.setKeepGreen(false)
+        #expect(harbor.ownPresence == .offline)
+        await harbor.setStatus(nil)
         cedar.signOut()
+        await cedar.setStatus(.busy)
+        #expect(!cedar.canSetStatus)
         #expect(cedar.ownPresence == .unknown)
         #expect(harbor.ownPresence == .busy)
+    }
+
+    @Test("Preferred status uses the signed-in user and displays the effective Graph status")
+    @MainActor
+    func preferredPresence() async throws {
+        let me = profile.userID.rawValue
+        let transport = MockHTTPTransport { request in
+            let url = try #require(request.url)
+            let json = request.httpMethod == "GET" ? #"{"id":"\#(me)","availability":"Away"}"# : ""
+            return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        let graph = try service(transport, enabled: false, writable: true)
+        let workspace = AppCoordinator().addAccount(profile: profile, service: graph)
+        await #expect(throws: ChatServiceError.self) {
+            try await graph.setPreferredPresence(.busy, accountID: AccountID("other"))
+        }
+        let readOnly = AppCoordinator().addAccount(profile: profile, service: try service(transport))
+        await readOnly.setStatus(.available)
+        await workspace.setStatus(.unknown)
+        #expect(transport.recordedRequests().isEmpty)
+        let names = ["Available", "Busy", "DoNotDisturb", "BeRightBack", "Away", "Offline"]
+        #expect(UserPresence.selectable.count == names.count)
+        for (status, name) in zip(UserPresence.selectable, names) {
+            await workspace.setStatus(status)
+            let request = try #require(transport.recordedRequests().last { $0.httpMethod == "POST" })
+            #expect(request.url?.path == "/v1.0/users/\(me)/presence/setUserPreferredPresence")
+            let body = try #require(request.httpBody)
+            #expect(try JSONDecoder().decode([String: String].self, from: body) == [
+                "availability": name, "activity": status == .offline ? "OffWork" : name, "expirationDuration": "PT1H"
+            ])
+            #expect(workspace.ownPresence == .away)
+        }
+        await workspace.setStatus(nil)
+        let reset = try #require(transport.recordedRequests().last { $0.httpMethod == "POST" })
+        #expect(reset.url?.path == "/v1.0/users/\(me)/presence/clearUserPreferredPresence")
+        #expect(reset.httpBody == Data("{}".utf8))
+        #expect(workspace.statusError == nil)
     }
 
     @Test("Keep green uses a short app session and leaves the user's preferred status intact")
@@ -118,6 +164,10 @@ struct PresenceTests {
         #expect(workspace.ownPresence == .unknown)
         #expect(workspace.connectionState.isConnected)
         #expect(transport.recordedRequests().count == 1)
+        await workspace.setStatus(.available)
+        #expect(workspace.statusError?.contains("403") == true)
+        #expect(workspace.ownPresence == .unknown)
+        #expect(!workspace.isSettingStatus)
     }
 
     @Test("A failed background renewal stops the session and announces its expiry")

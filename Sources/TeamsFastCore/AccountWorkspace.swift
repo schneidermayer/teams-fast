@@ -81,6 +81,10 @@ public final class AccountWorkspace: Identifiable {
     var presenceByUser: [UserID: UserPresence] = [:]
     @ObservationIgnored var nextPresenceRefresh = ContinuousClock.now
     @ObservationIgnored var presenceExpiry: Task<Void, Never>?
+    @ObservationIgnored var demoPreference: UserPresence?
+    @ObservationIgnored var presenceRevision = 0
+    public internal(set) var isSettingStatus = false
+    public internal(set) var statusError: String?
     public internal(set) var keepGreenEnabled = false
     public internal(set) var isUpdatingKeepGreen = false
     public internal(set) var keepGreenError: String?
@@ -854,6 +858,9 @@ public final class AccountWorkspace: Identifiable {
         isUpdatingKeepGreen = false
         keepGreenEnabled = false
         keepGreenError = nil
+        demoPreference = nil
+        isSettingStatus = false
+        statusError = nil
         for photo in photos.values { photo.cancel() }
         photos.removeAll()
         rosters.removeAll()

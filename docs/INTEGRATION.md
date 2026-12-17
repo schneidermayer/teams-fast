@@ -4,6 +4,7 @@ Choose **Accounts → Connect Work Account (Preview)** for each organization. Gu
 
 - **Chat** opens cached conversations. Press ⌘R to refresh. Refresh **Channels** to discover teams.
 - **Read all** clears chats and channels locally. Explicit [chat reads](https://learn.microsoft.com/en-us/graph/api/chat-markchatreadforuser?view=graph-rest-1.0) sync where permitted. Mail has a separate action for loaded messages in the current folder.
+- **Status** sets your [Teams preference](https://learn.microsoft.com/en-us/graph/api/presence-setuserpreferredpresence?view=graph-rest-1.0) across devices for one hour, even if you quit. Select **Reset status** to clear it early. You need an active Teams session or Keep green to appear online. Enable **Allow status changes and Keep green** when connecting.
 - **Keep green** requests [Available](https://learn.microsoft.com/en-us/graph/manage-presence-state) while the app runs. Manual status, Busy and Do not disturb take priority. Switching accounts keeps it running. Turn it off to clear the session or quit and let it expire within five minutes.
 - **Calendar** invitations and RSVPs can notify attendees. **Mail** marks opened messages read when editing is enabled. Check the active Teams account before joining a call.
 
@@ -19,7 +20,7 @@ For a [custom Entra app](https://learn.microsoft.com/en-us/entra/identity-platfo
 | --- | --- | --- |
 | Sign-in and profiles | `offline_access`, `User.Read`, `User.ReadBasic.All` | |
 | Chats | `Chat.Read` | `ChatMessage.Send`, optional `Chat.ReadWrite` for read sync |
-| [Online status](https://learn.microsoft.com/en-us/graph/api/cloudcommunications-getpresencesbyuserid?view=graph-rest-1.0) | Optional `Presence.Read.All` | Optional `Presence.Read` (self only) and [`Presence.ReadWrite`](https://learn.microsoft.com/en-us/graph/api/presence-setpresence?view=graph-rest-1.0) for Keep green |
+| [Online status](https://learn.microsoft.com/en-us/graph/api/cloudcommunications-getpresencesbyuserid?view=graph-rest-1.0) | Optional `Presence.Read.All` | Optional `Presence.Read` (self only) and [`Presence.ReadWrite`](https://learn.microsoft.com/en-us/graph/api/presence-setpresence?view=graph-rest-1.0) for status changes and Keep green |
 | Channels | `Team.ReadBasic.All`, `Channel.ReadBasic.All`, `ChannelMessage.Read.All` | `ChannelMessage.Send`, `ChannelMember.Read.All` for mentions |
 | Calendar | `Calendars.Read` | `Calendars.ReadWrite` |
 | Mail | `Mail.Read` | `Mail.ReadWrite`, `Mail.Send` |

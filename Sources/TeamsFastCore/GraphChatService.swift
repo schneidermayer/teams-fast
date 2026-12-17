@@ -272,6 +272,26 @@ public actor GraphChatService: ChatService {
         }
     }
 
+    func setPreferredPresence(_ status: UserPresence?, accountID: AccountID) async throws {
+        try verifyAccount(accountID)
+        guard configuration.canKeepGreen, status != .unknown else {
+            throw ChatServiceError.readOnlyMode("Changing status needs Presence.ReadWrite permission.")
+        }
+        let action = status == nil ? "clearUserPreferredPresence" : "setUserPreferredPresence"
+        let url = try endpoint(["users", profile.userID.rawValue, "presence", action])
+        var body = [String: String]()
+        if let status {
+            let availability = switch status {
+            case .doNotDisturb: "DoNotDisturb"
+            case .beRightBack: "BeRightBack"
+            default: status.rawValue
+            }
+            body = ["availability": availability, "activity": status == .offline ? "OffWork" : availability,
+                    "expirationDuration": "PT1H"]
+        }
+        _ = try await sendRequest("POST", url: url, body: body)
+    }
+
     func setKeepGreen(_ enabled: Bool, accountID: AccountID) async throws {
         try verifyAccount(accountID)
         guard configuration.canKeepGreen else {

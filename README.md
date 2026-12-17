@@ -22,6 +22,7 @@ swift run teams-fast --demo
 
 - **Read all** marks one account’s chats and channels as read. In Mail, it covers loaded messages in the current folder.
 - Hover over a message for five quick reactions. Use the smiley to search for more emoji or click your reaction to remove it.
+- **Status** in the top bar lets you set your Teams availability for one hour or reset it.
 - **Keep green** requests Available for the selected account while the app runs. [Permissions and status priority](docs/INTEGRATION.md)
 - Closing the window keeps the app running. Click the Dock icon or press ⌘N to reopen it. Use ⌘Q to quit.
 
