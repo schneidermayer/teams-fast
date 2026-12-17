@@ -25,7 +25,7 @@ struct MainWindowView: View {
                     if let workspace = coordinator.selectedWorkspace {
                         let monitor = coordinator.isWindowActive && workspace.canMonitorPresence
                         sectionContent(for: workspace)
-                            .task(id: monitor ? ObjectIdentifier(workspace) : nil) {
+                            .task(id: monitor ? workspace.presenceMonitorID : nil) {
                                 if monitor { await workspace.monitorPresence() }
                             }
                             .id(workspace.activeSection.isChat ? nil : ObjectIdentifier(workspace))

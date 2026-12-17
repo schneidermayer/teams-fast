@@ -222,6 +222,49 @@ struct PresenceTests {
         #expect(Set(batches.joined()) == Set(ids.map { $0.rawValue.lowercased() }))
     }
 
+    @Test("Separate presence consent only accepts the current user and never replaces chat access")
+    @MainActor
+    func separatePresence() async throws {
+        let me = profile.userID.rawValue
+        let client = UUID().uuidString
+        let primary = MockHTTPTransport { _ in throw URLError(.badURL) }
+        let workspace = AppCoordinator().addAccount(profile: profile, service: try service(primary, enabled: false))
+        for id in ["another-user", me] {
+            let transport = MockHTTPTransport { request in
+                let url = try #require(request.url)
+                let json: String
+                switch url.lastPathComponent {
+                case "token": json = #"{"access_token":"reader","expires_in":3600}"#
+                case "me": json = #"{"id":"\#(id)","displayName":"Me"}"#
+                case "organization": json = #"{"value":[]}"#
+                case "getPresencesByUserId":
+                    #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer reader")
+                    json = #"{"value":[{"id":"\#(me)","availability":"Busy"}]}"#
+                default: throw URLError(.badURL)
+                }
+                return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            do {
+                try await workspace.connectPresence(clientID: client, transport: transport) { url in
+                    let query = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+                    let state = try #require(query.first { $0.name == "state" }?.value)
+                    #expect(query.first { $0.name == "scope" }?.value == "offline_access User.Read Presence.Read.All")
+                    return URL(string: "teamslite://auth/callback?code=ok&state=\(state)")!
+                }
+                #expect(id == me)
+            } catch ChatServiceError.unavailable {
+                #expect(id != me)
+                #expect(workspace.presenceReader == nil)
+            }
+        }
+        await workspace.refreshPresence()
+        #expect(workspace.ownPresence == .busy)
+        #expect(!workspace.canKeepGreen)
+        #expect(primary.recordedRequests().isEmpty)
+        workspace.signOut()
+        #expect(workspace.presenceReader == nil)
+    }
+
     @Test("Presence refresh is throttled and optional consent errors clear stale statuses without disrupting chat")
     @MainActor
     func refresh() async throws {

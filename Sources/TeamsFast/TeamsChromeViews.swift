@@ -98,6 +98,7 @@ struct TeamsTopBarView: View {
 private struct PresenceControl: View {
     let workspace: AccountWorkspace
     @State private var showingStatus = false
+    @State private var setup = false
 
     var body: some View {
         let enabled = workspace.keepGreenEnabled
@@ -168,12 +169,19 @@ private struct PresenceControl: View {
                     Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                         .textSelection(.enabled)
                 }
+                if workspace.presenceError != nil {
+                    Button("Connect online status…") {
+                        showingStatus = false
+                        setup = true
+                    }
+                }
                 Text(explanation)
                     .font(.callout).foregroundStyle(.secondary)
             }
             .fixedSize(horizontal: false, vertical: true)
             .padding(16).frame(width: 290)
         }
+        .sheet(isPresented: $setup) { PresenceSetup(workspace: workspace) }
     }
 
     private var explanation: String {

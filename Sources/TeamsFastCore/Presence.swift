@@ -137,9 +137,57 @@ extension AccountWorkspace {
         return presenceByUser[UserID(userID.rawValue.lowercased())] ?? .unknown
     }
 
+    private var presenceService: GraphChatService? { presenceReader ?? (service as? GraphChatService) }
+
+    public var presenceMonitorID: ObjectIdentifier? { presenceService.map(ObjectIdentifier.init) }
+
+    public func connectPresence(
+        clientID: String,
+        transport: any HTTPTransport = URLSessionHTTPTransport(),
+        authenticate: @MainActor (URL) async throws -> URL
+    ) async throws {
+        guard isWorkAccount else { throw CancellationError() }
+        guard UUID(uuidString: clientID) != nil,
+              clientID.lowercased() != EntraOAuthConfiguration.microsoftTeamsClientID else {
+            throw EntraOAuthError.invalidConfiguration("Enter an approved Entra desktop app ID.")
+        }
+        let generation = sessionGeneration
+        let config = EntraOAuthConfiguration(
+            clientID: clientID, tenantID: profile.tenantID.rawValue,
+            redirectURI: EntraOAuthConfiguration.teamsFastRedirectURI,
+            scopes: ["offline_access", "User.Read", "Presence.Read.All"]
+        )
+        let oauth = EntraOAuthClient(transport: transport)
+        let pkce = try PKCEChallenge.generate()
+        let url = try oauth.authorizationURL(configuration: config, pkce: pkce, loginHint: profile.userEmail)
+        let callback = try await authenticate(url)
+        let code = try oauth.parseCallbackURL(callback, expectedState: pkce.state, redirectURI: config.redirectURI)
+        let token = try await oauth.exchangeCode(code, pkce: pkce, configuration: config)
+        let identity = try await oauth.fetchAccountProfile(
+            accountID: accountID, accessToken: token.accessToken, configuration: config,
+            workspaceLabel: profile.displayName, badgeTone: profile.badgeTone
+        )
+        guard generation == sessionGeneration, !isSignedOut else { throw CancellationError() }
+        guard identity.userID.rawValue.lowercased() == profile.userID.rawValue.lowercased(),
+              identity.tenantID.rawValue.lowercased() == profile.tenantID.rawValue.lowercased() else {
+            throw ChatServiceError.unavailable("Sign in with the same work account and organization.")
+        }
+        let store = InMemoryCredentialStore()
+        try store.save(oauth.makeCredentials(accountID: accountID, tenantID: profile.tenantID,
+                                             userID: profile.userID, tokenResponse: token, fallbackScopes: config.scopes))
+        presenceReader = GraphChatService(
+            profile: profile, configuration: config.graphConfiguration(for: profile, allowSend: false),
+            tokenProvider: RefreshingGraphTokenProvider(store: store, configuration: config, oauthClient: oauth),
+            transport: transport
+        )
+        presenceRevision += 1
+        nextPresenceRefresh = .now
+        presenceError = nil
+    }
+
     public var canMonitorPresence: Bool {
-        (isLoaded || canLoadPhotos || keepGreenEnabled || isSettingStatus) && connectionState.isConnected &&
-            (service as? GraphChatService)?.configuration.canReadOwnPresence == true
+        (isLoaded || canLoadPhotos || keepGreenEnabled || isSettingStatus || presenceReader != nil) && connectionState.isConnected &&
+            presenceService?.configuration.canReadOwnPresence == true
     }
 
     public func monitorPresence() async {
@@ -150,7 +198,7 @@ extension AccountWorkspace {
     }
 
     func refreshPresence() async {
-        guard canMonitorPresence, !Task.isCancelled, let graph = service as? GraphChatService,
+        guard canMonitorPresence, !Task.isCancelled, let graph = presenceService,
               ContinuousClock.now >= nextPresenceRefresh else { return }
         let generation = sessionGeneration
         let revision = presenceRevision
@@ -168,7 +216,10 @@ extension AccountWorkspace {
             switch error {
             case ChatServiceError.rateLimited(let seconds):
                 nextPresenceRefresh = .now + .seconds(max(seconds ?? 60, 60))
-            case ChatServiceError.unavailable:
+            case ChatServiceError.unavailable(let reason):
+                if reason.contains("HTTP 403") {
+                    failure = "Microsoft denied online status (HTTP 403). Use an approved Entra app with Presence.Read.All."
+                }
                 nextPresenceRefresh = .now + .seconds(900)
             default: break
             }

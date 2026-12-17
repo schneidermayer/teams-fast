@@ -282,3 +282,44 @@ struct ConnectWorkAccountSheet: View {
         }
     }
 }
+
+struct PresenceSetup: View {
+    let workspace: AccountWorkspace
+    @Environment(\.dismiss) private var dismiss
+    @State private var clientID = Bundle.main.object(forInfoDictionaryKey: "TeamsFastEntraClientID") as? String ?? ""
+    @State private var busy = false
+    @State private var failure: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Connect online status").font(.title2.bold())
+            Text("Sign in as \(workspace.profile.userDisplayName) to show contact availability until you quit teams-fast. Your chat sign-in stays unchanged.")
+            TextField("Entra application (client) ID", text: $clientID)
+                .textFieldStyle(.roundedBorder)
+            Text("Use an approved desktop app with User.Read and Presence.Read.All. Redirect URI: teamslite://auth/callback")
+                .foregroundStyle(.secondary).textSelection(.enabled)
+            if let failure { Text(failure).foregroundStyle(.orange).textSelection(.enabled) }
+            HStack {
+                if busy { ProgressView().controlSize(.small) }
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Sign in with Microsoft") {
+                    busy = true
+                    Task {
+                        defer { busy = false }
+                        do {
+                            try await workspace.connectPresence(clientID: clientID.trimmingCharacters(in: .whitespacesAndNewlines)) { url in
+                                try await WebAuthSessionPresenter().authenticate(url: url, callbackScheme: "teamslite")
+                            }
+                            dismiss()
+                        } catch { failure = error.localizedDescription }
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(clientID.isEmpty)
+            }
+        }
+        .disabled(busy).interactiveDismissDisabled(busy)
+        .padding(22).frame(width: 430)
+    }
+}

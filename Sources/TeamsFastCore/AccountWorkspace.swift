@@ -84,6 +84,7 @@ public final class AccountWorkspace: Identifiable {
     @ObservationIgnored var demoPreference: UserPresence?
     @ObservationIgnored var presenceRevision = 0
     public internal(set) var isSettingStatus = false
+    var presenceReader: GraphChatService?
     public internal(set) var presenceError: String?
     public internal(set) var statusError: String?
     public internal(set) var keepGreenEnabled = false
@@ -863,6 +864,7 @@ public final class AccountWorkspace: Identifiable {
         isSettingStatus = false
         statusError = nil
         presenceError = nil
+        presenceReader = nil
         for photo in photos.values { photo.cancel() }
         photos.removeAll()
         rosters.removeAll()
