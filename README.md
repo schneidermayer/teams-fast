@@ -28,24 +28,18 @@ swift run teams-fast --demo
 
 ## Performance
 
-Five offline release runs on an Apple M3 Max (96 GB, macOS 27.2.1) with 24 chats and 2,880 messages per account, 100 chat switches, a search for `isolated workspace` (60 results), and 10 seconds idle:
+Measured side-by-side on an Apple M3 Max (macOS 27.2.1), full app process tree at idle (`footprint` physical memory, `ps` CPU median over 8 s, launch-to-first-window via `CGWindowListCopyWindowInfo`, and `du -sk` on app bundles):
 
-| Metric | teams-fast (1 account) | teams-fast (2 accounts) | Microsoft Teams |
+| Metric | teams-fast | Microsoft Teams 26304.1206 | Difference |
 | --- | --- | --- | --- |
-| Memory footprint | **61.6 MiB** (61.3–78.6) | **66.9 MiB** (66.5–67.2) | — |
-| Idle CPU / GPU | **0.01% CPU · 0 ms GPU** | **0.01% CPU · 0 ms GPU** | — |
-| Startup (launch → first layout) | **260 ms** | **259 ms** | — |
-| Chat switch (median / p95) | **31.5 ms / 40.6 ms** | **35.4 ms / 44.1 ms** | — |
-| Local search (60 results) | **0.76 ms** | **1.52 ms** | — |
-| Disk space (app bundle) | **9.0 MiB** (**98.6% less**) | **9.0 MiB** | 658.0 MiB |
+| Memory footprint (idle) | **71.0 MiB** (1 process) | 2,294.4 MiB (14 processes) | **96.9% less** |
+| CPU / GPU (idle) | **0.0% CPU · 0 ms GPU** | 1.25% CPU · 0 ms GPU | Zero idle CPU |
+| Startup (launch → window) | **565 ms** | 1,823 ms | **3.2× faster** |
+| Disk space (app bundle) | **9.2 MiB** | 658.0 MiB | **98.6% less** |
 
-![teams-fast footprint, startup, latency, and disk usage](docs/assets/performance.svg)
+![teams-fast vs Microsoft Teams footprint, startup, and disk usage](docs/assets/performance.svg)
 
-Bundle sizes use `du -sk` on the installed arm64 app bundles only (Microsoft Teams 26304.1206.5384.1209). Startup includes a 20 ms wait; idle GPU reflects zero direct rendering while idle.
-
-```sh
-swift run -c release teams-fast --benchmark --idle-seconds 10
-```
+Offline benchmark (`swift run -c release teams-fast --benchmark --idle-seconds 10`, 24 chats and 2,880 messages per account): 1 vs 2 accounts use **61.6 vs 66.9 MiB**, launch to offscreen layout in **260 vs 259 ms**, switch chats in **31.5 / 40.6 ms** (median / p95), and search locally in **0.76 ms**.
 
 ## Shortcuts
 
