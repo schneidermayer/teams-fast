@@ -2,187 +2,169 @@ import SwiftUI
 import TeamsLiteCore
 
 struct SidebarView: View {
-    let coordinator: AppCoordinator
     let workspace: AccountWorkspace
     var focusedTarget: FocusState<FocusTarget?>.Binding
-
+    @State private var filter = Filter.recent
     @State private var unreadOnly = false
-    @State private var filter: ConversationKind?
+    @State private var query = ""
+    @State private var collapsedTeams = Set<String>()
 
-    private static let timeFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.timeStyle = .short
-        formatter.dateStyle = .none
-        return formatter
-    }()
+    private enum Filter: String, CaseIterable {
+        case recent = "Recent", direct = "Direct", groups = "Groups", meetings = "Meetings", channels = "Channels"
+
+        func includes(_ chat: Conversation) -> Bool {
+            switch self {
+            case .recent: chat.kind != .channel
+            case .direct: chat.kind == .direct
+            case .groups: chat.kind == .group && !chat.isMeeting
+            case .meetings: chat.isMeeting
+            case .channels: chat.kind == .channel
+            }
+        }
+    }
+
+    private var results: [Conversation] {
+        workspace.conversations.filter { chat in
+            filter.includes(chat) && (!unreadOnly || chat.unreadCount > 0)
+                && (query.isEmpty || chat.title.localizedStandardContains(query)
+                    || chat.subtitle?.localizedStandardContains(query) == true
+                    || chat.preview?.localizedStandardContains(query) == true)
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("Chat")
-                    .font(.system(size: 16, weight: .bold))
+                Text("Chat").font(.title2.bold())
                 Spacer()
-                Toggle("Unread", isOn: $unreadOnly)
-                    .toggleStyle(.button)
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .tint(TeamsPalette.brand)
-                    .accessibilityLabel("Filter unread chats")
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-
-            if !coordinator.isDemoAccount(workspace.accountID) {
-                Picker("Conversation type", selection: $filter) {
-                    Text("All").tag(nil as ConversationKind?)
-                    Text("Direct").tag(ConversationKind.direct as ConversationKind?)
-                    Text("Groups").tag(ConversationKind.group as ConversationKind?)
-                    Text("Channels").tag(ConversationKind.channel as ConversationKind?)
+                if filter == .channels && workspace.supportsChannels {
+                    Button("Refresh channels", systemImage: "arrow.clockwise") {
+                        Task { await workspace.loadChannels() }
+                    }
+                    .labelStyle(.iconOnly).buttonStyle(.plain)
+                    .disabled(workspace.isLoadingChannels)
                 }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .controlSize(.small)
-                .padding(.horizontal, 10)
-                .padding(.bottom, 10)
+                Toggle("Unread", isOn: $unreadOnly)
+                    .toggleStyle(.button).controlSize(.small)
+                    .tint(TeamsPalette.brand)
+            }
+            .padding(12)
+
+            Picker("Conversations", selection: $filter) {
+                ForEach(Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .labelsHidden().pickerStyle(.segmented).controlSize(.small)
+            .padding(.horizontal, 8)
+
+            TextField(filter == .channels ? "Filter teams and channels" : "Filter chats", text: $query)
+                .textFieldStyle(.roundedBorder).padding(10)
+
+            if workspace.isWorkAccount && !workspace.canLoadPhotos && filter != .channels && !workspace.isRefreshing {
+                Button("Refresh chats  ⌘R") { Task { await workspace.refresh() } }
+                    .padding([.horizontal, .bottom], 10)
             }
 
             Divider()
+            if workspace.isLoadingChannels || workspace.isRefreshing {
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(.top, 8)
+            }
+            if filter == .channels, let error = workspace.channelErrorMessage {
+                Button("Retry loading channels") { Task { await workspace.loadChannels() } }
+                    .help(error).padding(8)
+            }
 
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    ForEach(filter.map { [$0] } ?? ConversationKind.allCases, id: \.self) { kind in
-                        let items = workspace.conversations(of: kind).filter { !unreadOnly || $0.unreadCount > 0 }
-                        if !items.isEmpty {
-                            conversationSection(title: kind.sectionTitle, conversations: items)
+            let chats = results
+            ScrollViewReader { reader in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        if chats.isEmpty && !workspace.isLoadingChannels && !workspace.isRefreshing {
+                            Text("No matching conversations").foregroundStyle(.secondary).padding()
+                        } else if filter == .channels {
+                            teamSections(chats)
+                        } else {
+                            ForEach(chats.sorted { $0.lastActivityAt > $1.lastActivityAt }, content: row)
                         }
                     }
+                    .padding(6)
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 10)
-            }
-            .focused(focusedTarget, equals: .sidebar)
-
-            if workspace.needsChannelRefresh && !workspace.isRefreshing {
-                Button("Refresh chats and channels  ⌘R") {
-                    Task { await workspace.refresh() }
+                .focused(focusedTarget, equals: .sidebar)
+                .onChange(of: workspace.selectedChatID, initial: true) {
+                    guard let chat = workspace.selectedConversation else { return }
+                    if !filter.includes(chat) { filter = chat.kind == .channel ? .channels : .recent }
+                    if let team = chat.subtitle { collapsedTeams.remove(team) }
+                    reader.scrollTo(chat.id)
                 }
-                .buttonStyle(.borderless)
-                .padding(10)
-            } else if workspace.isLoadingChannels {
-                ProgressView("Loading channels…")
-                    .controlSize(.small)
-                    .padding(10)
-            } else if let error = workspace.channelErrorMessage {
-                Label("Channel discovery failed. Press ⌘R to retry.", systemImage: "exclamationmark.triangle")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(10)
-                    .help(error)
-                    .accessibilityHint(error)
             }
         }
         .background(TeamsPalette.sidebar)
-    }
-
-    private func conversationSection(title: String, conversations: [Conversation]) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
-                .padding(.bottom, 3)
-
-            ForEach(conversations) { conversation in
-                conversationRow(conversation)
+        .onChange(of: filter) {
+            query = ""
+            if filter == .channels && workspace.needsChannelRefresh {
+                Task { await workspace.loadChannels() }
             }
         }
     }
 
-    private func conversationRow(_ conversation: Conversation) -> some View {
-        let isSelected = workspace.selectedChatID == conversation.chatID
-        let hasDraft = !workspace.draft(for: conversation.chatID).isEmpty
-        let lastMessage = workspace.messages(for: conversation.chatID).last
-        let preview = conversation.kind == .channel ? conversation.subtitle : lastMessage?.body ?? conversation.subtitle
-        let activity = lastMessage?.timestamp ?? conversation.lastActivityAt
+    private func teamSections(_ chats: [Conversation]) -> some View {
+        let teams = Dictionary(grouping: chats) { $0.subtitle ?? "Other channels" }
+        return ForEach(teams.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }, id: \.self) { team in
+            let expanded = !collapsedTeams.contains(team) || !query.isEmpty
+            Button {
+                if expanded { collapsedTeams.insert(team) } else { collapsedTeams.remove(team) }
+            } label: {
+                Label(team, systemImage: expanded ? "chevron.down" : "chevron.right")
+                    .font(.callout.bold()).lineLimit(1).padding(7)
+                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if expanded {
+                ForEach(teams[team, default: []].sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }, content: row)
+            }
+        }
+    }
+
+    private func row(_ chat: Conversation) -> some View {
+        let selected = workspace.selectedChatID == chat.chatID
+        let draft = workspace.draft(for: chat.chatID)
+        let last = workspace.messages(for: chat.chatID).last
+        let date = max(last?.timestamp ?? .distantPast, chat.lastActivityAt)
+        let preview = workspace.preview(for: chat)
 
         return Button {
-            workspace.selectConversation(conversation.chatID)
+            workspace.selectConversation(chat.chatID)
         } label: {
             HStack(spacing: 9) {
-                if conversation.kind == .channel {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(isSelected ? TeamsPalette.brand.opacity(0.16) : Color.primary.opacity(0.06))
-                        .frame(width: 30, height: 30)
-                        .overlay(
-                            Image(systemName: "number")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(isSelected ? TeamsPalette.brand : .secondary)
-                        )
+                if chat.kind == .direct {
+                    ProfileAvatar(workspace: workspace, userID: chat.peerID, name: chat.title, size: 34)
                 } else {
-                    AvatarBadgeView(
-                        name: conversation.title,
-                        size: 30,
-                        tint: isSelected ? TeamsPalette.brand : workspace.profile.badgeTone.color,
-                        showPresence: conversation.kind == .direct,
-                        isOnline: workspace.connectionState.isConnected
-                    )
+                    Image(systemName: chat.isMeeting ? "calendar" : chat.kind.symbolName)
+                        .foregroundStyle(.secondary).frame(width: 34)
                 }
-
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 4) {
-                        Text(conversation.iconPairedTitle)
-                            .font(.system(size: 13, weight: conversation.unreadCount > 0 || isSelected ? .semibold : .regular))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-
-                        Spacer(minLength: 4)
-
-                        if activity != .distantPast && (conversation.kind != .channel || lastMessage != nil) {
-                            Text(Self.timeFormatter.string(from: activity))
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
+                        Text(chat.iconPairedTitle).fontWeight(chat.unreadCount > 0 || selected ? .semibold : .regular)
+                        Spacer(minLength: 0)
+                        if date != .distantPast && (chat.kind != .channel || last != nil) {
+                            Text(Calendar.current.isDateInToday(date)
+                                 ? date.formatted(date: .omitted, time: .shortened)
+                                 : date.formatted(.dateTime.day().month(.abbreviated)))
+                                .font(.caption).foregroundStyle(.secondary)
                         }
                     }
-
-                    HStack(spacing: 5) {
-                        if hasDraft {
-                            Text("Draft:")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.red)
-                        }
-                        Text(hasDraft ? workspace.draft(for: conversation.chatID).text : preview ?? "")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(conversation.unreadCount > 0 ? .primary : .secondary)
-                            .lineLimit(1)
-
-                        Spacer(minLength: 4)
-
-                        CountBadge(count: conversation.unreadCount, color: TeamsPalette.brand)
+                    if !draft.isEmpty {
+                        Text("Draft: " + draft.text).foregroundStyle(.red).font(.callout)
+                    } else if let preview, !preview.isEmpty {
+                        Text(preview).foregroundStyle(.secondary).font(.callout)
                     }
                 }
+                CountBadge(count: chat.unreadCount, color: TeamsPalette.brand)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 7)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(isSelected ? TeamsPalette.card : Color.clear)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(isSelected ? TeamsPalette.cardBorder : Color.clear, lineWidth: 1)
-            )
+            .lineLimit(1)
+            .padding(7)
+            .background(selected ? TeamsPalette.card : Color.clear, in: RoundedRectangle(cornerRadius: 6))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(accessibilityLabel(for: conversation, hasDraft: hasDraft, isSelected: isSelected))
-    }
-
-    private func accessibilityLabel(for conversation: Conversation, hasDraft: Bool, isSelected: Bool) -> String {
-        var parts = ["\(conversation.title), \(conversation.kind.accessibleKindLabel)"]
-        if conversation.unreadCount > 0 { parts.append("\(conversation.unreadCount) unread") }
-        if hasDraft { parts.append("has draft") }
-        if isSelected { parts.append("selected") }
-        return parts.joined(separator: ", ")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

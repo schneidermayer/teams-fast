@@ -75,6 +75,40 @@ struct GraphMessagingTests {
         #expect(transport.recordedRequests().count == 4)
     }
 
+    @Test("Refreshing recent messages preserves the next older Graph page and the end of history")
+    func historyRefresh() async throws {
+        let base = "https://graph.microsoft.com/v1.0/me/chats/group/messages"
+        let transport = MockHTTPTransport { request in
+            let url = try #require(request.url)
+            let json = switch url.query {
+            case "page=3":
+                #"{"value":[{"id":"25","body":{"content":"Oldest"}}]}"#
+            case "page=2":
+                #"{"value":[{"id":"50","body":{"content":"Older"}}],"@odata.nextLink":"\#(base)?page=3"}"#
+            default:
+                #"{"value":[{"id":"100","body":{"content":"New"}}],"@odata.nextLink":"\#(base)?page=2"}"#
+            }
+            return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        let service = try service(transport)
+        let destination = Destination(accountID: profile.id, sessionGeneration: generation, chatID: ChatID("group"))
+        let newest = try await service.fetchMessages(for: destination, limit: 50)
+        #expect(newest.hasMore)
+        let older = try await service.fetchMessages(for: destination, limit: 50, before: MessageID("100"))
+        #expect(older.messages.map(\.body) == ["Older"])
+        let refresh = try await service.fetchMessages(for: destination, limit: 50)
+        #expect(refresh.messages.map(\.body) == ["New"])
+        #expect(refresh.hasMore)
+        let oldest = try await service.fetchMessages(for: destination, limit: 50, before: MessageID("50"))
+        #expect(oldest.messages.map(\.body) == ["Oldest"])
+        #expect(!oldest.hasMore)
+        let finalRefresh = try await service.fetchMessages(for: destination, limit: 50)
+        #expect(!finalRefresh.hasMore)
+        let end = try await service.fetchMessages(for: destination, limit: 50, before: MessageID("25"))
+        #expect(end.messages.isEmpty)
+        #expect(transport.recordedRequests().count == 5)
+    }
+
     @Test("Channel discovery, expanded replies, pagination, sends and reactions use persisted team and channel IDs")
     func channelThreads() async throws {
         let channelPath = "/v1.0/teams/team-a/channels/19:rd@thread.tacv2/messages"

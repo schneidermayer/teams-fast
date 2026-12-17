@@ -6,130 +6,173 @@ struct ComposerView: View {
     let chatID: ChatID
     var focusedTarget: FocusState<FocusTarget?>.Binding
 
+    @State private var candidates: [Mention]?
+    @State private var selected = 0
+    @State private var dismissed = false
+    @State private var rosterError: String?
+
     var body: some View {
         let draft = workspace.draft(for: chatID)
-        let pending = workspace.pendingSends(for: chatID)
-        let toneColor = workspace.profile.badgeTone.color
-        let isFocused = focusedTarget.wrappedValue == .composer
+        let writable = workspace.canSend(in: chatID)
+        let canSend = writable && workspace.connectionState.isConnected && !draft.isEmpty
+        let mentionQuery = draft.mentionQuery
+        let picking = mentionQuery != nil && !dismissed && writable && focusedTarget.wrappedValue == .composer
+        let query = mentionQuery ?? ""
+        let matches = (candidates ?? []).lazy.filter { query.isEmpty || $0.displayName.localizedStandardContains(query) }
+        let options = picking ? Array(matches.prefix(6)) : []
 
         VStack(alignment: .leading, spacing: 8) {
-            if let errorMessage = workspace.lastErrorMessage {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                    Text(errorMessage)
-                        .font(.caption)
+            if let error = workspace.lastErrorMessage, workspace.connectionState.isConnected {
+                HStack {
+                    Label(error, systemImage: "exclamationmark.triangle")
+                        .textSelection(.enabled)
                     Spacer()
                     Button("Dismiss") { workspace.clearError() }
-                        .buttonStyle(.borderless)
-                        .font(.caption)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .font(.callout)
+                .padding(8)
+                .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
             }
 
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(toneColor)
-                    .frame(width: 7, height: 7)
-
-                Text("Sending as \(workspace.profile.userDisplayName) · \(workspace.profile.displayName)")
-                    .font(.caption)
-                    .fontWeight(.medium)
-                    .foregroundStyle(.secondary)
-
-                if !workspace.canSend(in: chatID) {
-                    Text("Read-only")
-                        .font(.caption2)
+            if let rootID = draft.replyingToMessageID {
+                let parent = workspace.messages(for: chatID).first { $0.messageID == rootID }
+                HStack {
+                    Image(systemName: "arrowshape.turn.up.left")
+                    Text(parent.map { "Replying to \($0.senderName)" } ?? "Replying in thread")
                         .fontWeight(.medium)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Color.primary.opacity(0.08), in: Capsule())
-                }
-
-                if let rootID = draft.replyingToMessageID,
-                   let parent = workspace.messages(for: chatID).first(where: { $0.messageID == rootID })
-                {
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrowshape.turn.up.left")
-                        Text("Replying to \(parent.senderName)")
-                            .lineLimit(1)
-                        Button {
-                            workspace.setReplyingTo(nil, for: chatID)
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Cancel thread reply")
+                    if let parent {
+                        Text(parent.body).foregroundStyle(.secondary).lineLimit(1)
                     }
-                    .font(.caption)
-                    .foregroundStyle(TeamsPalette.brand)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(TeamsPalette.brandTint, in: Capsule())
-                }
-
-                Spacer()
-
-                if !pending.isEmpty {
-                    HStack(spacing: 4) {
-                        ProgressView().controlSize(.mini)
-                        Text("Sending…")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        workspace.setReplyingTo(nil, for: chatID)
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Cancel thread reply")
                 }
+                .font(.callout)
+                .padding(8)
+                .background(TeamsPalette.brandTint, in: RoundedRectangle(cornerRadius: 6))
             }
 
-            HStack(alignment: .bottom, spacing: 8) {
+            if picking {
+                mentionOptions(options)
+            }
+
+            HStack(alignment: .bottom, spacing: 10) {
                 TextField(
-                    !workspace.canSend(in: chatID)
-                        ? "Read-only preview — sending disabled"
-                        : (draft.replyingToMessageID == nil ? "Type a message" : "Reply in thread…"),
-                    text: draftTextBinding,
+                    writable ? (draft.replyingToMessageID == nil ? "Type a message" : "Reply in thread") : "Read-only",
+                    text: Binding(
+                        get: { workspace.draft(for: chatID).text },
+                        set: { workspace.setDraftText($0, for: chatID) }
+                    ),
                     axis: .vertical
                 )
+                .font(.system(size: 14))
                 .textFieldStyle(.plain)
-                .lineLimit(1...5)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(TeamsPalette.card, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(isFocused ? TeamsPalette.brand : TeamsPalette.cardBorder, lineWidth: isFocused ? 1.5 : 1)
-                )
+                .lineLimit(1...6)
                 .focused(focusedTarget, equals: .composer)
-                .disabled(!workspace.canSend(in: chatID))
-                .onSubmit(submit)
+                .disabled(!writable)
+                .onChange(of: mentionQuery) { _, _ in
+                    selected = 0
+                    dismissed = false
+                }
+                .onKeyPress(keys: [.upArrow, .downArrow, .escape, .tab]) { key in
+                    guard picking else { return .ignored }
+                    if key.key == .escape {
+                        dismissed = true
+                    } else if options.isEmpty {
+                        return .ignored
+                    } else if key.key == .tab {
+                        choose(options[selected % options.count])
+                    } else {
+                        selected = (selected + (key.key == .upArrow ? -1 : 1) + options.count) % options.count
+                    }
+                    return .handled
+                }
+                .onSubmit {
+                    if picking {
+                        if !options.isEmpty { choose(options[selected % options.count]) }
+                    } else if canSend {
+                        workspace.sendDraft(for: chatID)
+                    }
+                }
                 .accessibilityLabel("Message composer for \(workspace.profile.displayName)")
 
-                Button(action: submit) {
-                    Image(systemName: "paperplane.fill")
-                        .font(.system(size: 13))
-                        .frame(width: 32, height: 32)
+                if !workspace.pendingSends(for: chatID).isEmpty {
+                    ProgressView().controlSize(.small).accessibilityLabel("Sending")
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(TeamsPalette.brand)
-                .disabled(draft.isEmpty || !workspace.connectionState.isConnected || !workspace.canSend(in: chatID))
+
+                Button {
+                    workspace.sendDraft(for: chatID)
+                } label: {
+                    Image(systemName: "paperplane")
+                        .font(.system(size: 16))
+                        .foregroundStyle(canSend ? TeamsPalette.brand : Color.secondary)
+                        .padding(.leading, 12)
+                        .overlay(alignment: .leading) { Divider() }
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSend)
+                .help("Send as \(workspace.profile.userDisplayName) · \(workspace.profile.displayName)")
                 .accessibilityLabel("Send message as \(workspace.profile.userDisplayName) in \(workspace.profile.displayName)")
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .background(TeamsPalette.card, in: RoundedRectangle(cornerRadius: 6))
+            .overlay {
+                let focused = focusedTarget.wrappedValue == .composer
+                RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder(focused ? TeamsPalette.brand : Color.primary.opacity(0.25), lineWidth: focused ? 1.5 : 1)
+            }
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 12)
-        .background(TeamsPalette.canvas)
+        .frame(maxWidth: 920)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 14)
     }
 
-    private var draftTextBinding: Binding<String> {
-        Binding(
-            get: { workspace.draft(for: chatID).text },
-            set: { workspace.setDraftText($0, for: chatID) }
-        )
+    private func choose(_ person: Mention) {
+        workspace.insertMention(person, in: chatID)
+        focusedTarget.wrappedValue = .composer
     }
 
-    private func submit() {
-        guard workspace.canSend(in: chatID), workspace.connectionState.isConnected else { return }
-        _ = workspace.sendDraft(for: chatID)
+    private func mentionOptions(_ people: [Mention]) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if people.isEmpty {
+                Text(rosterError ?? (candidates == nil ? "Loading people…" : "No matching people"))
+                    .foregroundStyle(.secondary).font(.callout).padding(6)
+            }
+            ForEach(Array(people.enumerated()), id: \.element.id) { index, person in
+                Button {
+                    choose(person)
+                } label: {
+                    HStack {
+                        ProfileAvatar(workspace: workspace, userID: person.userID, name: person.displayName, size: 24)
+                        Text(person.displayName).lineLimit(1)
+                        Spacer()
+                        if selected == index { Image(systemName: "return").foregroundStyle(.secondary) }
+                    }
+                    .padding(6)
+                    .background(selected == index ? TeamsPalette.brandTint : .clear, in: RoundedRectangle(cornerRadius: 5))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(4)
+        .background(TeamsPalette.card, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(TeamsPalette.cardBorder))
+        .task {
+            guard candidates == nil else { return }
+            rosterError = nil
+            do {
+                let people = try await workspace.mentionCandidates(in: chatID)
+                if !Task.isCancelled { candidates = people }
+            } catch {
+                if !Task.isCancelled { rosterError = error.localizedDescription }
+            }
+        }
     }
 }

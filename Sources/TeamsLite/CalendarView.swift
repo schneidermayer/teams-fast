@@ -4,11 +4,11 @@ import TeamsLiteCore
 
 struct CalendarView: View {
     let coordinator: AppCoordinator
-    let workspace: AccountWorkspace
+    @Bindable var workspace: AccountWorkspace
 
     @State private var isNewMeetingPresented = false
     @State private var pendingMeetingHandoff: MeetingHandoffRequest?
-    @State private var lastFocusDate: Date?
+    private let hourHeight: CGFloat = 80
     @State private var pendingDeletion: CalendarEvent?
 
     private let calendar = Calendar.current
@@ -49,12 +49,8 @@ struct CalendarView: View {
             }
         }
         .background(TeamsPalette.canvas)
-        .task(id: workspace.calendarFocusDate) {
-            let changed = lastFocusDate != nil && lastFocusDate != workspace.calendarFocusDate
-            lastFocusDate = workspace.calendarFocusDate
-            if changed || (!workspace.calendarLoaded && !workspace.isLoadingCalendar) {
-                await workspace.loadCalendar()
-            }
+        .task(id: workspace.calendarWindow) {
+            if workspace.supportsCalendar { await workspace.showCalendarWindow() }
         }
         .sheet(isPresented: $isNewMeetingPresented) {
             NewCalendarEventSheet(workspace: workspace)
@@ -87,7 +83,7 @@ struct CalendarView: View {
             }
             Button("Cancel", role: .cancel) { pendingMeetingHandoff = nil }
         } message: { request in
-            Text("Hand off this meeting link to your default browser for \(request.accountDisplayName) (\(request.userDisplayName) · \(request.tenantName))?\n\n\(request.url.absoluteString)")
+            Text("Join “\(request.chatTitle)” as \(request.userDisplayName) in \(request.tenantName)?")
         }
     }
 
@@ -97,9 +93,7 @@ struct CalendarView: View {
                 .font(.system(size: 16, weight: .bold))
 
             Button("Today") {
-                workspace.calendarFocusDate = coordinator.isDemoAccount(workspace.accountID)
-                    ? DemoFixtures.baseDate
-                    : Date()
+                workspace.calendarFocusDate = workspace.calendarToday
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -118,25 +112,21 @@ struct CalendarView: View {
                 .accessibilityLabel("Next")
             }
 
-            Text(dateRangeTitle)
-                .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(.primary)
+            DatePicker("Date", selection: $workspace.calendarFocusDate, displayedComponents: .date)
+                .labelsHidden().datePickerStyle(.compact).fixedSize()
 
             Spacer()
 
             if workspace.isLoadingCalendar { ProgressView().controlSize(.small) }
 
-            Picker("View", selection: Binding(
-                get: { workspace.calendarViewMode },
-                set: { workspace.calendarViewMode = $0 }
-            )) {
+            Picker("View", selection: $workspace.calendarViewMode) {
                 ForEach(CalendarViewMode.allCases) { mode in
                     Text(mode.title).tag(mode)
                 }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 190)
+            .frame(width: 216)
 
             Button {
                 isNewMeetingPresented = true
@@ -156,258 +146,171 @@ struct CalendarView: View {
 
     @ViewBuilder
     private var calendarBody: some View {
-        switch workspace.calendarViewMode {
-        case .week:
-            weekGridView
-        case .day:
-            dayListView(for: workspace.calendarFocusDate)
-        case .agenda:
-            agendaView
+        if workspace.calendarViewMode == .week {
+            weekGrid
+        } else if workspace.visibleCalendarEvents.isEmpty {
+            if !workspace.isLoadingCalendar { ContentUnavailableView("No meetings", systemImage: "calendar") }
+        } else {
+            ScrollView {
+                LazyVStack(spacing: 8) {
+                    ForEach(workspace.visibleCalendarEvents) { event in
+                        Button { workspace.selectCalendarEvent(event.eventID) } label: {
+                            HStack(spacing: 12) {
+                                Text(dateLabel(event))
+                                    .font(.caption).foregroundStyle(.secondary)
+                                    .frame(width: 150, alignment: .leading)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(event.subject).fontWeight(.semibold).strikethrough(event.isCancelled)
+                                    Text(event.organizerName).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: event.responseStatus.symbolName)
+                                    .foregroundStyle(event.responseStatus.tintColor)
+                            }
+                            .padding(12)
+                            .background(workspace.selectedCalendarEventID == event.eventID ? TeamsPalette.brandTint : TeamsPalette.card,
+                                        in: RoundedRectangle(cornerRadius: 8))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(12)
+            }
         }
     }
 
-    private var weekDays: [Date] {
-        let anchor = calendar.startOfDay(for: workspace.calendarFocusDate)
-        let weekday = calendar.component(.weekday, from: anchor)
-        // Monday-first work week (Mon–Fri)
-        let daysFromMonday = (weekday + 5) % 7
-        let monday = calendar.date(byAdding: .day, value: -daysFromMonday, to: anchor) ?? anchor
-        return (0..<5).compactMap { calendar.date(byAdding: .day, value: $0, to: monday) }
+    private func dateLabel(_ event: CalendarEvent) -> String {
+        if event.isAllDay {
+            let day = event.start.formatted(date: .abbreviated, time: .omitted)
+            let last = event.end.addingTimeInterval(-1)
+            if calendar.isDate(event.start, inSameDayAs: last) { return "\(day) · All day" }
+            return "\(day) – \(last.formatted(date: .abbreviated, time: .omitted)) · All day"
+        }
+        let sameDay = calendar.isDate(event.start, inSameDayAs: event.end)
+        return "\(event.start.formatted(date: .abbreviated, time: .shortened)) – \(event.end.formatted(date: sameDay ? .omitted : .abbreviated, time: .shortened))"
     }
 
-    private var weekGridView: some View {
-        let days = weekDays
-        let startHour = 8
-        let endHour = 19
-        let hourHeight: CGFloat = 56
+    private var weekGrid: some View {
+        let monday = workspace.calendarWindow.start
+        let days = (0..<5).map { calendar.date(byAdding: .day, value: $0, to: monday)! }
+        let events = workspace.visibleCalendarEvents
+        let now = workspace.calendarToday
 
         return VStack(spacing: 0) {
-            // Day column headers
             HStack(spacing: 0) {
-                Color.clear.frame(width: 54, height: 1)
+                Color.clear.frame(width: 48, height: 1)
                 ForEach(days, id: \.self) { day in
-                    let isToday = calendar.isDate(day, inSameDayAs: workspace.calendarFocusDate)
-                    VStack(spacing: 2) {
-                        Text(day.formatted(.dateTime.weekday(.abbreviated)))
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(isToday ? TeamsPalette.brand : .secondary)
-                        Text(day.formatted(.dateTime.day()))
-                            .font(.system(size: 16, weight: isToday ? .bold : .semibold))
-                            .foregroundStyle(isToday ? .white : .primary)
-                            .frame(width: 28, height: 28)
-                            .background(Circle().fill(isToday ? TeamsPalette.brand : Color.clear))
+                    let today = calendar.isDate(day, inSameDayAs: now)
+                    Button {
+                        workspace.calendarFocusDate = day
+                        workspace.calendarViewMode = .day
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(day.formatted(.dateTime.day())).font(.title3)
+                            Text(day.formatted(.dateTime.weekday(.wide))).font(.caption)
+                        }
+                        .fontWeight(today ? .bold : .regular)
+                        .foregroundStyle(today ? TeamsPalette.brand : .primary)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .overlay(alignment: .top) {
+                            if today { TeamsPalette.brand.frame(height: 3) }
+                        }
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
+                    .buttonStyle(.plain)
                 }
             }
-            .background(TeamsPalette.card)
-
             Divider()
-
-            if days.contains(where: { workspace.events(on: $0).contains(where: \.isAllDay) }) {
+            if events.contains(where: \.isAllDay) {
                 HStack(alignment: .top, spacing: 0) {
-                    Text("All day").font(.caption).frame(width: 54)
+                    Text("All day").font(.caption).frame(width: 48)
                     ForEach(days, id: \.self) { day in
                         VStack {
                             ForEach(workspace.events(on: day).filter(\.isAllDay)) { event in
                                 Button(event.subject) { workspace.selectCalendarEvent(event.eventID) }
-                                    .lineLimit(1)
-                                    .controlSize(.small)
+                                    .lineLimit(1).controlSize(.small)
                             }
-                        }.frame(maxWidth: .infinity)
+                        }
+                        .frame(maxWidth: .infinity)
                     }
                 }
                 .padding(.vertical, 4)
-                .padding(.trailing, 10)
                 Divider()
             }
-
-            ScrollView {
-                ZStack(alignment: .topLeading) {
-                    // Hour grid lines
+            ScrollViewReader { reader in
+                ScrollView {
                     VStack(spacing: 0) {
-                        ForEach(startHour..<endHour, id: \.self) { hour in
+                        ForEach(0..<24) { hour in
                             HStack(alignment: .top, spacing: 0) {
-                                Text(String(format: "%02d:00", hour))
-                                    .font(.system(size: 10.5))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 48, alignment: .trailing)
-                                    .padding(.trailing, 6)
-                                    .offset(y: -6)
-
-                                Rectangle()
-                                    .fill(Color.primary.opacity(0.07))
-                                    .frame(height: 1)
+                                Text(String(format: "%02d", hour))
+                                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                    .frame(width: 48)
+                                TeamsPalette.cardBorder.frame(height: 1)
                             }
                             .frame(height: hourHeight, alignment: .top)
+                            .id(hour)
                         }
                     }
-
-                    // Day columns with positioned event blocks
-                    HStack(alignment: .top, spacing: 0) {
-                        Color.clear.frame(width: 54)
-                        ForEach(days, id: \.self) { day in
-                            let dayEvents = workspace.events(on: day, calendar: calendar)
-                            ZStack(alignment: .topLeading) {
-                                Rectangle()
-                                    .fill(Color.clear)
-                                    .overlay(alignment: .leading) {
-                                        Rectangle().fill(Color.primary.opacity(0.06)).frame(width: 1)
-                                    }
-
-                                ForEach(dayEvents.filter { !$0.isAllDay }) { event in
-                                    eventBlock(event, startHour: startHour, hourHeight: hourHeight)
-                                }
+                    .overlay {
+                        HStack(spacing: 0) {
+                            Color.clear.frame(width: 48)
+                            ForEach(days, id: \.self) { day in
+                                dayColumn(day, events: events)
                             }
-                            .frame(maxWidth: .infinity, minHeight: CGFloat(endHour - startHour) * hourHeight, alignment: .topLeading)
                         }
                     }
                 }
-                .padding(.top, 10)
-                .padding(.trailing, 10)
+                .onChange(of: workspace.calendarFocusDate, initial: true) {
+                    let focus = workspace.calendarFocusDate
+                    let hour = workspace.selectedCalendarEvent?.start == focus
+                        ? calendar.component(.hour, from: focus)
+                        : workspace.calendarWindow.contains(now) ? calendar.component(.hour, from: now) : 9
+                    reader.scrollTo(max(0, hour - 2), anchor: .top)
+                }
             }
         }
+        .background(TeamsPalette.card)
     }
 
-    private func eventBlock(_ event: CalendarEvent, startHour: Int, hourHeight: CGFloat) -> some View {
-        let comps = calendar.dateComponents([.hour, .minute], from: event.start)
-        let startMinutes = Double((comps.hour ?? startHour) * 60 + (comps.minute ?? 0) - startHour * 60)
-        let topOffset = max(0, CGFloat(startMinutes / 60.0) * hourHeight)
-        let blockHeight = max(34, CGFloat(Double(max(30, event.durationMinutes)) / 60.0) * hourHeight - 3)
-        let isSelected = workspace.selectedCalendarEventID == event.eventID
-
-        return Button {
-            workspace.selectCalendarEvent(event.eventID)
-        } label: {
-            HStack(spacing: 0) {
-                Rectangle()
-                    .fill(TeamsPalette.brand)
-                    .frame(width: 3.5)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 4) {
-                        Text(event.subject)
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        if event.onlineMeetingURL != nil {
-                            Image(systemName: "video.fill")
-                                .font(.system(size: 9))
-                                .foregroundStyle(TeamsPalette.brand)
+    private func dayColumn(_ day: Date, events: [CalendarEvent]) -> some View {
+        GeometryReader { geometry in
+            TeamsPalette.cardBorder.frame(width: 1)
+            ForEach(CalendarBlock.layout(events, on: day)) { block in
+                let width = geometry.size.width / CGFloat(block.laneCount)
+                let height = CGFloat(block.endMinute - block.startMinute) * hourHeight / 60
+                let event = block.event
+                let selected = event.eventID == workspace.selectedCalendarEventID
+                Button { workspace.selectCalendarEvent(event.eventID) } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(event.subject).font(.caption.weight(.semibold)).strikethrough(event.isCancelled)
+                            .lineLimit(height > 52 ? 2 : 1)
+                        if height >= 34 {
+                            Text(event.start.formatted(date: .omitted, time: .shortened))
+                                .font(.caption2).lineLimit(1)
                         }
                     }
-                    Text("\(event.start.formatted(date: .omitted, time: .shortened)) – \(event.end.formatted(date: .omitted, time: .shortened))")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .frame(width: max(1, width - 3), height: max(1, height - 2), alignment: .topLeading)
+                    .foregroundStyle(selected ? .white : Color.primary)
+                    .background(selected ? TeamsPalette.brand : TeamsPalette.brandTint)
+                    .overlay(alignment: .leading) { TeamsPalette.brand.frame(width: 3) }
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
                 }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-
-                Spacer(minLength: 0)
+                .buttonStyle(.plain)
+                .help("\(event.subject) · \(dateLabel(event))")
+                .offset(x: 2 + CGFloat(block.lane) * width, y: CGFloat(block.startMinute) * hourHeight / 60)
             }
-            .frame(maxWidth: .infinity, minHeight: blockHeight, maxHeight: blockHeight, alignment: .topLeading)
-            .background(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(isSelected ? TeamsPalette.brandTint : TeamsPalette.card)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .strokeBorder(isSelected ? TeamsPalette.brand : TeamsPalette.cardBorder, lineWidth: isSelected ? 1.5 : 1)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 4)
-        .offset(y: topOffset)
-    }
-
-    private func dayListView(for day: Date) -> some View {
-        let dayEvents = workspace.events(on: day, calendar: calendar)
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                if dayEvents.isEmpty {
-                    ContentUnavailableView(
-                        "No Meetings",
-                        systemImage: "calendar",
-                        description: Text("No events scheduled for \(day.formatted(date: .complete, time: .omitted)).")
-                    )
-                    .padding(.top, 60)
-                } else {
-                    ForEach(dayEvents) { event in
-                        agendaRow(event)
-                    }
+            if calendar.isDateInToday(day) && !coordinator.isDemoAccount(workspace.accountID) {
+                SwiftUI.TimelineView(.everyMinute) { context in
+                    let minute = calendar.component(.hour, from: context.date) * 60 + calendar.component(.minute, from: context.date)
+                    TeamsPalette.brand.frame(height: 1)
+                        .overlay(alignment: .leading) { Circle().fill(TeamsPalette.brand).frame(width: 8, height: 8) }
+                        .offset(y: CGFloat(minute) * hourHeight / 60)
                 }
+                .allowsHitTesting(false)
             }
-            .padding(16)
         }
-    }
-
-    private var agendaView: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                if workspace.calendarEvents.isEmpty {
-                    ContentUnavailableView(
-                        "No Scheduled Events",
-                        systemImage: "calendar",
-                        description: Text("Create a meeting or refresh to load events.")
-                    )
-                    .padding(.top, 60)
-                } else {
-                    ForEach(workspace.calendarEvents) { event in
-                        agendaRow(event)
-                    }
-                }
-            }
-            .padding(16)
-        }
-    }
-
-    private func agendaRow(_ event: CalendarEvent) -> some View {
-        let isSelected = workspace.selectedCalendarEventID == event.eventID
-        return Button {
-            workspace.selectCalendarEvent(event.eventID)
-        } label: {
-            HStack(spacing: 12) {
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(TeamsPalette.brand)
-                    .frame(width: 4, height: 42)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(event.start.formatted(date: .abbreviated, time: .shortened))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Text("\(event.durationMinutes) min")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                }
-                .frame(width: 112, alignment: .leading)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(event.subject)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(.primary)
-                    Text("\(event.organizerName)\(event.location.map { " · \($0)" } ?? "")")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer()
-
-                Image(systemName: event.responseStatus.symbolName)
-                    .foregroundStyle(event.responseStatus.tintColor)
-            }
-            .padding(12)
-            .background(isSelected ? TeamsPalette.brandTint : TeamsPalette.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(isSelected ? TeamsPalette.brand : TeamsPalette.cardBorder, lineWidth: 1)
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 
     @ViewBuilder
@@ -432,10 +335,8 @@ struct CalendarView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 6) {
-                        Label(
-                            "\(event.start.formatted(date: .abbreviated, time: .shortened)) – \(event.end.formatted(date: .omitted, time: .shortened))",
-                            systemImage: "clock"
-                        )
+                        Label(dateLabel(event), systemImage: "clock")
+                        if event.isCancelled { Text("Cancelled").foregroundStyle(.red) }
                         if let location = event.location, !location.isEmpty {
                             Label(location, systemImage: "mappin.and.ellipse")
                         }
@@ -444,7 +345,7 @@ struct CalendarView: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
 
-                    if let meetingURL = event.onlineMeetingURL,
+                    if !event.isCancelled, let meetingURL = event.onlineMeetingURL,
                        MeetingHandoff.isPermittedMeetingURL(meetingURL)
                     {
                         Button {
@@ -463,7 +364,7 @@ struct CalendarView: View {
                         .controlSize(.regular)
                     }
 
-                    if event.responseStatus != .organizer {
+                    if !event.isCancelled, event.responseStatus != .organizer {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("RSVP")
                                 .font(.caption)
@@ -537,31 +438,21 @@ struct CalendarView: View {
     ) -> some View {
         let isSelected = current == status
         return Button(title) {
-            _ = workspace.respondToCalendarEvent(eventID, response: status)
+            workspace.respondToCalendarEvent(eventID, response: status)
         }
         .buttonStyle(.bordered)
         .tint(isSelected ? TeamsPalette.brand : .secondary)
         .controlSize(.small)
-        .disabled(!workspace.canEditCalendar)
+        .disabled(!workspace.canEditCalendar || isSelected)
     }
 
     private func shiftFocus(by delta: Int) {
-        let component: Calendar.Component = workspace.calendarViewMode == .week ? .weekOfYear : .day
-        if let next = calendar.date(byAdding: component, value: delta, to: workspace.calendarFocusDate) {
-            workspace.calendarFocusDate = next
+        let days = switch workspace.calendarViewMode {
+        case .week: 7
+        case .agenda: 14
+        case .day: 1
         }
-    }
-
-    private var dateRangeTitle: String {
-        switch workspace.calendarViewMode {
-        case .week:
-            guard let first = weekDays.first, let last = weekDays.last else { return "" }
-            return "\(first.formatted(.dateTime.month(.abbreviated).day())) – \(last.formatted(.dateTime.month(.abbreviated).day().year()))"
-        case .day:
-            return workspace.calendarFocusDate.formatted(date: .complete, time: .omitted)
-        case .agenda:
-            return "Upcoming Schedule"
-        }
+        workspace.calendarFocusDate = calendar.date(byAdding: .day, value: delta * days, to: workspace.calendarFocusDate)!
     }
 }
 
@@ -602,6 +493,9 @@ private struct NewCalendarEventSheet: View {
                 TextField("Title", text: $subject)
                 Toggle("All day", isOn: $isAllDay)
                 DatePicker("Starts", selection: $start, displayedComponents: isAllDay ? [.date] : [.date, .hourAndMinute])
+                    .onChange(of: start) { previous, next in
+                        end = next.addingTimeInterval(end.timeIntervalSince(previous))
+                    }
                 DatePicker("Ends", selection: $end, in: start..., displayedComponents: isAllDay ? [.date] : [.date, .hourAndMinute])
                 TextField("Attendees (comma-separated emails)", text: $attendees)
                 TextField("Location", text: $location)
@@ -632,7 +526,7 @@ private struct NewCalendarEventSheet: View {
                         let created = await workspace.createCalendarEvent(
                             subject: subject,
                             start: start,
-                            end: end,
+                            end: isAllDay ? Calendar.current.date(byAdding: .day, value: 1, to: end)! : end,
                             isAllDay: isAllDay,
                             location: location.isEmpty ? nil : location,
                             attendeeEmails: emails,

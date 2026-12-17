@@ -49,10 +49,6 @@ public struct CalendarEvent: Equatable, Sendable, Identifiable, Codable {
     public var responseStatus: CalendarResponseStatus
     public let isCancelled: Bool
 
-    public var durationMinutes: Int {
-        max(0, Int(end.timeIntervalSince(start) / 60))
-    }
-
     public init(
         key: CalendarEventKey,
         subject: String,
@@ -111,8 +107,14 @@ public struct CreateCalendarEventRequest: Equatable, Sendable {
         self.accountID = accountID
         self.sessionGeneration = sessionGeneration
         self.subject = subject
-        self.start = start
-        self.end = end
+        if isAllDay {
+            let calendar = Calendar.current
+            self.start = calendar.startOfDay(for: start)
+            self.end = max(calendar.startOfDay(for: end), calendar.date(byAdding: .day, value: 1, to: self.start)!)
+        } else {
+            self.start = start
+            self.end = max(end, start.addingTimeInterval(15 * 60))
+        }
         self.isAllDay = isAllDay
         self.location = location
         self.attendeeEmails = attendeeEmails
@@ -131,8 +133,49 @@ public enum CalendarViewMode: String, CaseIterable, Sendable, Identifiable {
     public var title: String {
         switch self {
         case .day: return "Day"
-        case .week: return "Week"
+        case .week: return "Work week"
         case .agenda: return "Agenda"
         }
+    }
+}
+
+/// Horizontal lanes are shared only by meetings that overlap on this day.
+public struct CalendarBlock: Identifiable {
+    public let event: CalendarEvent
+    public var id: CalendarEventKey { event.key }
+    public let startMinute: Int
+    public let endMinute: Int
+    public let lane: Int
+    public private(set) var laneCount = 1
+
+    public static func layout(_ events: [CalendarEvent], on day: Date, calendar: Calendar = .current) -> [Self] {
+        let start = calendar.startOfDay(for: day)
+        let end = calendar.date(byAdding: .day, value: 1, to: start)!
+        func minute(_ date: Date) -> Int {
+            if date <= start { return 0 }
+            if date >= end { return 1440 }
+            return calendar.component(.hour, from: date) * 60 + calendar.component(.minute, from: date)
+        }
+
+        var blocks: [Self] = []
+        var laneEnds: [Int] = []
+        var groupStart = 0
+        for event in events.sorted(by: { $0.start < $1.start }) where !event.isAllDay && event.end > start && event.start < end {
+            let first = minute(event.start)
+            let last = min(1440, max(first + 15, minute(event.end)))
+            if laneEnds.allSatisfy({ $0 <= first }) {
+                groupStart = blocks.count
+                laneEnds.removeAll(keepingCapacity: true)
+            }
+            let lane = laneEnds.firstIndex { $0 <= first } ?? laneEnds.count
+            if lane == laneEnds.count {
+                laneEnds.append(last)
+                for index in groupStart..<blocks.count { blocks[index].laneCount = laneEnds.count }
+            } else {
+                laneEnds[lane] = last
+            }
+            blocks.append(Self(event: event, startMinute: first, endMinute: last, lane: lane, laneCount: laneEnds.count))
+        }
+        return blocks
     }
 }

@@ -2,7 +2,7 @@ import SwiftUI
 import TeamsLiteCore
 
 struct MailView: View {
-    let workspace: AccountWorkspace
+    @Bindable var workspace: AccountWorkspace
 
     @State private var composeDraft: IdentifiedDraft?
 
@@ -27,12 +27,10 @@ struct MailView: View {
             }
             .background(TeamsPalette.canvas)
             .task {
-                if !workspace.mailLoaded && !workspace.isLoadingMail { await workspace.loadMail() }
+                if !workspace.mailLoaded { await workspace.loadMail() }
             }
             .sheet(item: $composeDraft) { item in
-                MailComposeSheet(workspace: workspace, initialDraft: item.draft) {
-                    composeDraft = nil
-                }
+                MailComposeSheet(workspace: workspace, draft: item.draft)
             }
         }
     }
@@ -70,53 +68,31 @@ struct MailView: View {
                 .padding(10)
             }
 
-            // Folder strip
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(workspace.mailFolders) { folder in
-                        let isSelected = workspace.selectedMailFolderID == folder.id
-                        Button {
-                            workspace.selectMailFolder(folder.id)
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: folder.kind.symbolName)
-                                    .font(.system(size: 11))
-                                Text(folder.displayName)
-                                    .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-                                if folder.unreadCount > 0 {
-                                    Text("\(folder.unreadCount)")
-                                        .font(.system(size: 10, weight: .bold))
-                                        .monospacedDigit()
-                                        .foregroundStyle(isSelected ? .white : TeamsPalette.brand)
-                                }
-                            }
-                            .foregroundStyle(isSelected ? .white : .primary)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(
-                                Capsule().fill(isSelected ? TeamsPalette.brand : Color.primary.opacity(0.06))
-                            )
-                        }
-                        .buttonStyle(.plain)
+            Menu {
+                ForEach(workspace.mailFolders) { folder in
+                    Button { workspace.selectMailFolder(folder.id) } label: {
+                        Label(folderTitle(folder), systemImage: folder.id == workspace.selectedMailFolderID ? "checkmark" : folder.kind.symbolName)
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+            } label: {
+                if let folder = workspace.selectedMailFolder {
+                    Label(folderTitle(folder), systemImage: folder.kind.symbolName)
+                } else {
+                    Text("Folders")
+                }
             }
-            .background(TeamsPalette.sidebar)
+            .disabled(workspace.mailFolders.isEmpty)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
 
-            // Search + filter
             VStack(spacing: 7) {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    TextField("Filter mail…", text: Binding(
-                        get: { workspace.mailSearchQuery },
-                        set: { workspace.mailSearchQuery = $0 }
-                    ))
-                    .textFieldStyle(.plain)
-                    .font(.callout)
+                    TextField("Filter this folder", text: $workspace.mailSearchQuery)
+                        .textFieldStyle(.plain)
+                        .font(.callout)
                     if !workspace.mailSearchQuery.isEmpty {
                         Button { workspace.mailSearchQuery = "" } label: {
                             Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
@@ -129,10 +105,7 @@ struct MailView: View {
                 .background(TeamsPalette.card, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(TeamsPalette.cardBorder, lineWidth: 1))
 
-                Picker("Filter", selection: Binding(
-                    get: { workspace.mailFilter },
-                    set: { workspace.mailFilter = $0 }
-                )) {
+                Picker("Filter", selection: $workspace.mailFilter) {
                     ForEach(MailFilter.allCases) { filter in
                         Text(filter.title).tag(filter)
                     }
@@ -146,31 +119,35 @@ struct MailView: View {
 
             Divider()
 
-            let messages = workspace.filteredMailMessages
-            if messages.isEmpty {
-                ContentUnavailableView(
-                    "No Mail",
-                    systemImage: "tray",
-                    description: Text("No messages match this folder or filter.")
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(TeamsPalette.sidebar)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 3) {
-                        ForEach(messages) { message in
-                            mailRow(message)
-                        }
+            ScrollView {
+                LazyVStack(spacing: 3) {
+                    let messages = workspace.filteredMailMessages
+                    if messages.isEmpty && !workspace.isLoadingMail && !workspace.isLoadingMailFolder {
+                        ContentUnavailableView("No messages", systemImage: "tray")
                     }
-                    .padding(8)
+                    ForEach(messages) { mailRow($0) }
+                    if workspace.isLoadingMailFolder {
+                        ProgressView().controlSize(.small).padding(8)
+                    } else if workspace.hasOlderMail {
+                        Button("Load older messages") { Task { await workspace.loadOlderMail() } }
+                            .buttonStyle(.borderless).padding(8)
+                    }
                 }
-                .background(TeamsPalette.sidebar)
+                .padding(8)
             }
+            .id(workspace.selectedMailFolderID)
         }
+        .background(TeamsPalette.sidebar)
+    }
+
+    private func folderTitle(_ folder: MailFolder) -> String {
+        folder.unreadCount == 0 ? folder.displayName : "\(folder.displayName) (\(folder.unreadCount))"
     }
 
     private func mailRow(_ message: MailMessage) -> some View {
         let isSelected = workspace.selectedMailID == message.messageID
+        let sent = workspace.selectedMailFolder?.kind == .sent
+        let displayName = sent ? message.to.map(\.displayText).joined(separator: ", ") : message.from.displayText
         return Button {
             workspace.selectMail(message.messageID)
         } label: {
@@ -180,14 +157,14 @@ struct MailView: View {
                     .frame(width: 3, height: 48)
 
                 AvatarBadgeView(
-                    name: message.from.displayText,
+                    name: displayName,
                     size: 28,
                     tint: message.isRead ? .secondary : TeamsPalette.brand
                 )
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {
-                        Text(message.from.displayText)
+                        Text(displayName)
                             .font(.system(size: 12.5, weight: message.isRead ? .medium : .bold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
@@ -207,7 +184,9 @@ struct MailView: View {
                                 .font(.system(size: 10))
                                 .foregroundStyle(.orange)
                         }
-                        Text(message.receivedAt.formatted(date: .omitted, time: .shortened))
+                        Text(Calendar.current.isDateInToday(message.receivedAt)
+                             ? message.receivedAt.formatted(date: .omitted, time: .shortened)
+                             : message.receivedAt.formatted(.dateTime.day().month(.abbreviated)))
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
                     }
@@ -223,8 +202,7 @@ struct MailView: View {
                         .lineLimit(1)
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 8)
+            .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -243,13 +221,13 @@ struct MailView: View {
     private var mailReadingPane: some View {
         if let mail = workspace.selectedMailMessage {
             VStack(spacing: 0) {
-                // Action toolbar
-                HStack(spacing: 8) {
+                HStack(spacing: 16) {
                     Button {
                         composeDraft = IdentifiedDraft(draft: .reply(to: mail))
                     } label: {
                         Label("Reply", systemImage: "arrowshape.turn.up.left")
                     }
+                    .help("Reply")
                     .disabled(!workspace.canSendMail)
 
                     Button {
@@ -257,6 +235,7 @@ struct MailView: View {
                     } label: {
                         Label("Reply All", systemImage: "arrowshape.turn.up.left.2")
                     }
+                    .help("Reply All")
                     .disabled(!workspace.canSendMail)
 
                     Button {
@@ -264,35 +243,39 @@ struct MailView: View {
                     } label: {
                         Label("Forward", systemImage: "arrowshape.turn.up.right")
                     }
+                    .help("Forward")
                     .disabled(!workspace.canSendMail)
 
                     Divider().frame(height: 16)
 
                     Button {
-                        _ = workspace.setMailRead(mail.messageID, isRead: !mail.isRead)
+                        workspace.setMailRead(mail.messageID, isRead: !mail.isRead)
                     } label: {
                         Label(mail.isRead ? "Mark Unread" : "Mark Read", systemImage: mail.isRead ? "envelope.badge" : "envelope.open")
                     }
+                    .help(mail.isRead ? "Mark Unread" : "Mark Read")
                     .disabled(!workspace.canEditMail)
 
                     Button {
-                        _ = workspace.toggleMailFlag(mail.messageID)
+                        workspace.toggleMailFlag(mail.messageID)
                     } label: {
                         Label(mail.isFlagged ? "Unflag" : "Flag", systemImage: mail.isFlagged ? "flag.slash" : "flag")
                     }
+                    .help(mail.isFlagged ? "Unflag" : "Flag")
                     .disabled(!workspace.canEditMail)
 
                     Button {
-                        Task { @MainActor in _ = await workspace.archiveMail(mail.messageID) }
+                        Task { await workspace.archiveMail(mail.messageID) }
                     } label: {
                         Label("Archive", systemImage: "archivebox")
                     }
+                    .help("Archive")
                     .disabled(!workspace.canEditMail || workspace.selectedMailFolder?.kind == .archive)
 
                     Menu {
                         ForEach(workspace.mailFolders.filter { $0.id != mail.folderID }) { folder in
                             Button {
-                                Task { @MainActor in _ = await workspace.moveMail(mail.messageID, to: folder.id) }
+                                Task { await workspace.moveMail(mail.messageID, to: folder.id) }
                             } label: {
                                 Label(folder.displayName, systemImage: folder.kind.symbolName)
                             }
@@ -301,11 +284,12 @@ struct MailView: View {
                         Label("Move", systemImage: "folder")
                     }
                     .menuStyle(.borderlessButton)
+                    .help("Move")
                     .fixedSize()
                     .disabled(!workspace.canEditMail)
 
                     Button(role: .destructive) {
-                        Task { @MainActor in _ = await workspace.deleteMail(mail.messageID) }
+                        Task { await workspace.deleteMail(mail.messageID) }
                     } label: {
                         Image(systemName: "trash")
                     }
@@ -315,7 +299,8 @@ struct MailView: View {
                     Spacer()
                 }
                 .buttonStyle(.borderless)
-                .font(.system(size: 12, weight: .medium))
+                .labelStyle(.iconOnly)
+                .font(.system(size: 14, weight: .medium))
                 .padding(.horizontal, 16)
                 .frame(height: 50)
                 .background(TeamsPalette.card)
@@ -368,7 +353,7 @@ struct MailView: View {
 
                         Divider()
 
-                        Text(mail.bodyText)
+                        Text(mail.readableBody)
                             .font(.system(size: 13.5))
                             .lineSpacing(4)
                             .textSelection(.enabled)
@@ -379,6 +364,7 @@ struct MailView: View {
                     .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(TeamsPalette.cardBorder, lineWidth: 1))
                     .padding(18)
                 }
+                .id(mail.id)
             }
         } else {
             ContentUnavailableView(
@@ -397,17 +383,10 @@ private struct IdentifiedDraft: Identifiable {
 
 private struct MailComposeSheet: View {
     let workspace: AccountWorkspace
-    @State private var draft: MailComposeDraft
-    let onDismiss: () -> Void
-
+    @State var draft: MailComposeDraft
+    @Environment(\.dismiss) private var dismiss
     @State private var isSending = false
     @State private var sendError: String?
-
-    init(workspace: AccountWorkspace, initialDraft: MailComposeDraft, onDismiss: @escaping () -> Void) {
-        self.workspace = workspace
-        _draft = State(initialValue: initialDraft)
-        self.onDismiss = onDismiss
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -445,7 +424,7 @@ private struct MailComposeSheet: View {
 
             HStack {
                 Spacer()
-                Button("Cancel", action: onDismiss)
+                Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                     .disabled(isSending)
                 Button("Send") {
@@ -455,7 +434,7 @@ private struct MailComposeSheet: View {
                     Task { @MainActor in
                         let sent = await workspace.sendMail(draft)
                         isSending = false
-                        if sent != nil { onDismiss() }
+                        if sent != nil { dismiss() }
                         else { sendError = workspace.mailErrorMessage ?? "Could not send this message." }
                     }
                 }

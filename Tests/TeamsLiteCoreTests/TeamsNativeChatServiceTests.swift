@@ -7,8 +7,8 @@ struct TeamsNativeChatServiceTests {
     @Test("Authz, conversation mapping, message history, and pagination stay on the returned Teams service")
     func nativeConversationAndMessageLifecycle() async throws {
         let profile = AccountProfile(
-            id: AccountID("native-a"), displayName: "SBB", userDisplayName: "Native User",
-            userID: UserID("user-a"), tenantID: TenantID("tenant-a"), tenantName: "SBB", badgeTone: .cobalt
+            id: AccountID("native-a"), displayName: "Northwind", userDisplayName: "Native User",
+            userID: UserID("user-a"), tenantID: TenantID("tenant-a"), tenantName: "Northwind", badgeTone: .cobalt
         )
         let store = InMemoryCredentialStore()
         try store.save(StoredAccountCredentials(
@@ -46,10 +46,20 @@ struct TeamsNativeChatServiceTests {
                 return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
             }
             if url.path == "/v1/users/ME/conversations/19:direct@unq.gbl.spaces/messages" {
-                let older = url.query?.contains("startTime=50") == true
-                let json = older
-                    ? #"{"messages":[{"id":"50","from":"8:orgid:user-b","imdisplayname":"Other Person","messagetype":"Text","content":"Older","composetime":"2026-12-14T07:00:00Z"}],"_metadata":{}}"#
-                    : #"{"messages":[{"id":"100","from":"8:orgid:user-b","imdisplayname":"Other Person","messagetype":"Text","content":"Root","composetime":"2026-12-14T08:00:00Z"},{"id":"200","from":"8:orgid:user-b","imdisplayname":"Other Person","messagetype":"RichText/Html","content":"<p>Hello &amp; <b>Teams</b></p>","composetime":"2026-12-14T08:30:00Z","properties":{"parentMessageId":100}}],"_metadata":{"backwardLink":"https://eu-prod.asyncgw.teams.microsoft.com/v1/users/ME/conversations/19%3Adirect%40unq.gbl.spaces/messages?view=msnp24Equivalent&pageSize=50&startTime=50"}}"#
+                let base = "https://eu-prod.asyncgw.teams.microsoft.com/v1/users/ME/conversations/19%3Adirect%40unq.gbl.spaces/messages"
+                let json = switch url.query {
+                case "startTime=25":
+                    #"{"messages":[{"id":"25","content":"Oldest"}]}"#
+                case "startTime=50":
+                    #"{"messages":[{"id":"50","content":"Older"}],"_metadata":{"backwardLink":"\#(base)?startTime=25"}}"#
+                default:
+                    """
+                    {"messages":[
+                      {"id":"100","from":"8:orgid:user-b","imdisplayname":"Other Person","messagetype":"Text","content":"Root","composetime":"2026-12-14T08:00:00Z"},
+                      {"id":"200","from":"8:orgid:user-b","imdisplayname":"Other Person","messagetype":"RichText/Html","content":"<p>Hello &amp; <b>Teams</b></p>","composetime":"2026-12-14T08:30:00Z","properties":{"parentMessageId":100}}
+                    ],"_metadata":{"backwardLink":"\(base)?startTime=50"}}
+                    """
+                }
                 return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
             }
             Issue.record("Unexpected Teams native request: \(url.absoluteString)")
@@ -68,6 +78,8 @@ struct TeamsNativeChatServiceTests {
         let conversations = try await service.listConversations(accountID: profile.id, sessionGeneration: SessionGeneration(1))
         #expect(conversations.count == 2)
         #expect(conversations[0].title == "Other Person")
+        #expect(conversations[0].peerID == UserID("user-b"))
+        #expect(conversations[0].subtitle == nil)
         #expect(conversations[0].kind == .direct)
         #expect(conversations[0].unreadCount == 1)
         #expect(conversations[1].title == "Release Room")
@@ -82,11 +94,22 @@ struct TeamsNativeChatServiceTests {
         let page = try await service.fetchMessages(for: destination, limit: 50)
         #expect(page.messages.map(\.body) == ["Root", "Hello & Teams"])
         #expect(page.messages[1].parentMessageID == MessageID("100"))
+        #expect(page.messages[1].senderID == UserID("user-b"))
         #expect(page.hasMore)
 
         let older = try await service.fetchMessages(for: destination, limit: 50, before: MessageID("100"))
         #expect(older.messages.map(\.body) == ["Older"])
-        #expect(!older.hasMore)
+        #expect(older.hasMore)
+        let refresh = try await service.fetchMessages(for: destination, limit: 50)
+        #expect(refresh == page)
+        let oldest = try await service.fetchMessages(for: destination, limit: 50, before: MessageID("50"))
+        #expect(oldest.messages.map(\.body) == ["Oldest"])
+        #expect(!oldest.hasMore)
+        let finalRefresh = try await service.fetchMessages(for: destination, limit: 50)
+        #expect(!finalRefresh.hasMore)
+        let end = try await service.fetchMessages(for: destination, limit: 50, before: MessageID("25"))
+        #expect(end.messages.isEmpty)
+        #expect(transport.recordedRequests().count == 7)
         #expect(transport.recordedRequests().filter { $0.url?.path == "/api/authsvc/v1.0/authz" }.count == 1)
     }
 
@@ -215,6 +238,121 @@ extension TeamsNativeChatServiceTests {
         #expect(all.map(\.kind) == [.direct, .group, .channel, .group])
     }
 
+    @Test("Sparse rosters resolve peers and previews without opening every chat")
+    func sparseRosters() async throws {
+        let service = try service { request in
+            #expect(request.url?.path == "/v1/users/ME/conversations")
+            return (#"""
+            {"conversations":[
+              {"id":"19:AVA_ben@unq.gbl.spaces","lastMessage":{"id":"21","from":"8:orgid:ava","imdisplayname":"Ava","messagetype":"Text","content":"2 < 3"}},
+              {"id":"19:cat_ava@unq.gbl.spaces","lastMessage":{"id":"22","from":"8:orgid:ava","imdisplayname":"Ava"}},
+              {"id":"19:meeting_sync@thread.v2","threadProperties":{"topic":"Sync","uniquerosterthread":true},
+               "lastMessage":{"id":"23","from":"8:orgid:ben","imdisplayname":"Ben","messagetype":"RichText/Html","content":"<p>Hi &amp; bye!</p>"}},
+              {"id":"19:ops@thread.skype","threadProperties":{"displayName":"Ops"},
+               "properties":{"consumptionhorizon":"10;10;10"},"lastMessage":{"id":"24","messagetype":"ThreadActivity/AddMember","content":"Join"}},
+              {"id":"19:ava_ava@unq.gbl.spaces","lastMessage":{"from":"8:orgid:ava","imdisplayname":"Ava"}}
+            ]}
+            """#, 200)
+        }
+        let chats = try await service.listConversations(accountID: service.profile.id, sessionGeneration: SessionGeneration())
+        #expect(chats.map(\.kind) == [.direct, .direct, .group, .channel, .direct])
+        #expect(chats.map(\.peerID) == [UserID("ben"), UserID("cat"), nil, nil, UserID("ava")])
+        #expect(chats.map(\.title) == ["Ben", "Direct Chat", "Sync", "Ops", "Ava"])
+        #expect(chats[2].subtitle == "Meeting chat")
+        #expect(chats.map(\.preview) == ["You: 2 < 3", nil, "Ben: Hi & bye!", nil, nil])
+        #expect(chats.allSatisfy { $0.unreadCount == 0 })
+    }
+
+    @Test("Native reactions display named, hexadecimal and toned emoji and retain the removal key")
+    func nativeEmojiKeys() async throws {
+        let service = try service { request in
+            if request.httpMethod == "GET" {
+                return (#"""
+                {"messages":[{"id":"40","from":"8:orgid:ben","content":"<img src='https://example.invalid/image'>",
+                 "properties":{"emotions":[
+                 {"key":"goodluck","mri":"8:orgid:cat"},{"key":"ill","mri":"8:orgid:ava"},
+                 {"key":"1f44b_wavinghand","mri":"8:orgid:ava"},{"key":"clap-tone3","mri":"8:orgid:ben"}
+                ]}}]}
+                """#, 200)
+            }
+            #expect(request.httpMethod == "DELETE")
+            let payload = try JSONDecoder().decode([String: [String: String]].self, from: #require(request.httpBody))
+            #expect(payload["emotions"]?["key"] == "1f44b_wavinghand")
+            return ("", 204)
+        }
+        let profile = await service.profile
+        let destination = Destination(accountID: profile.id, sessionGeneration: SessionGeneration(), chatID: ChatID("group"))
+        let page = try await service.fetchMessages(for: destination, limit: 10)
+        let message = try #require(page.messages.first)
+        #expect(message.body == "[Image]")
+        #expect(message.reactions.map(\.emoji) == ["🍀", "🤒", "👋", "👏🏽"])
+        let updated = try await service.toggleReaction(ToggleReactionCommand(
+            destination: destination, messageID: message.messageID, emoji: "👋",
+            reactor: ReactionReactor(userID: profile.userID, displayName: profile.userDisplayName), snapshot: message
+        ))
+        #expect(!updated.hasReaction("👋", from: profile.userID))
+    }
+
+    @Test("Chat HTML keeps inline emoji and usable links without loading remote images")
+    func chatHTML() {
+        let text = GraphChatService.stripHTML(
+            #"<p>Hi <img alt='😀' src='https://example.invalid/emoji'> <a href="https://example.test/help">Docs</a></p>"#,
+            chat: true
+        )
+        #expect(text == "Hi 😀 Docs https://example.test/help")
+        #expect(GraphChatService.stripHTML("<a href='javascript:bad()'>Safe</a>", chat: true) == "Safe")
+        #expect(GraphChatService.stripHTML("<img src='https://example.invalid/a'>") == "")
+    }
+
+    @Test("Native @mentions resolve a group roster, escape names, and preserve incoming IDs")
+    func nativeMentions() async throws {
+        let service = try service { request in
+            let url = try #require(request.url)
+            switch (request.httpMethod, url.path) {
+            case ("GET", "/v1/users/ME/conversations/19:group@thread.v2"):
+                return (#"""
+                {"id":"19:group@thread.v2","members":[
+                  {"id":"8:orgid:ava","displayName":"Ava"},{"id":"8:orgid:ben","displayName":"Ben & Co"},
+                  {"id":"8:orgid:ben"},"8:orgid:cat"
+                ]}
+                """#, 200)
+            case ("GET", "/v1/users/ME/conversations/19:group@thread.v2/messages"):
+                return (#"""
+                {"messages":[{"id":"31","content":"Hello <span itemtype='http://schema.skype.com/Mention' itemid='0'>@Ava</span>",
+                 "properties":{"mentions":"[{\"mri\":\"8:orgid:ava\",\"itemid\":0}]"}}]}
+                """#, 200)
+            case ("POST", "/v1/users/ME/conversations/19:group@thread.v2/messages"):
+                let data = try #require(request.httpBody)
+                let payload = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+                #expect(payload["messagetype"] as? String == "RichText/Html")
+                let body = try #require(payload["content"] as? String)
+                #expect(body.contains(#"itemid="0">@Ben &amp; Co</span>"#))
+                #expect(body.hasSuffix("&lt;hello&gt;"))
+                let properties = try #require(payload["properties"] as? [String: String])
+                let raw = try #require(properties["mentions"])
+                let entries = try #require(try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [[String: Any]])
+                #expect(entries.first?["itemid"] as? Int == 0)
+                #expect(entries.first?["displayName"] as? String == "Ben & Co")
+                #expect(entries.first?["mri"] as? String == "8:orgid:ben")
+                return (#"{"id":"32"}"#, 201)
+            default:
+                Issue.record("Unexpected native mention request")
+                throw URLError(.badURL)
+            }
+        }
+        let destination = Destination(
+            accountID: await service.profile.id, sessionGeneration: SessionGeneration(), chatID: ChatID("19:group@thread.v2")
+        )
+        let roster = try await service.mentionCandidates(for: destination)
+        #expect(roster.map(\.userID) == [UserID("ben"), UserID("cat")])
+        let draft = SendReplyCommand(destination: destination, body: "@Ben & Co <hello>", mentions: [try #require(roster.first)])
+        let sent = try await service.sendReply(draft)
+        #expect(sent.mentions == draft.mentions)
+        let page = try await service.fetchMessages(for: destination, limit: 20)
+        #expect(page.messages.first?.body == "Hello @Ava")
+        #expect(page.messages.first?.mentions?.first?.userID == UserID("ava"))
+    }
+
     @Test("Native group and channel sends use decimal client IDs, plain text and the returned server ID")
     func sendMessages() async throws {
         let service = try service { request in
@@ -240,6 +378,7 @@ extension TeamsNativeChatServiceTests {
         let sent = try await service.sendReply(SendReplyCommand(destination: group, body: "2 < 3\nHi!"))
         #expect(sent.key.conversationKey == group.conversationKey)
         #expect(sent.isFromCurrentUser)
+        #expect(sent.senderID == profile.userID)
         #expect(sent.messageID == MessageID("1769191432285"))
         #expect(sent.timestamp == Date(timeIntervalSince1970: 1769191432.285))
         let thread = Destination(

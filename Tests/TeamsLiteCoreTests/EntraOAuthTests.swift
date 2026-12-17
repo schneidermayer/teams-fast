@@ -69,9 +69,9 @@ struct EntraOAuthTests {
         let token = try await client.exchangeCode("teams-code", pkce: pkce, configuration: config)
         let profile = try await client.fetchAccountProfile(
             accountID: .generate(), accessToken: token.accessToken, configuration: config,
-            workspaceLabel: "SBB", badgeTone: .cobalt
+            workspaceLabel: "Northwind", badgeTone: .cobalt
         )
-        #expect(profile.displayName == "SBB")
+        #expect(profile.displayName == "Northwind")
         #expect(profile.userDisplayName == "Teams User")
         #expect(profile.userEmail == "teams@example.test")
         #expect(profile.userID == UserID("user-teams"))
@@ -132,7 +132,7 @@ struct EntraOAuthTests {
         #expect(query["code_challenge_method"] == "S256")
         #expect(query["state"] == "state-xyz")
         #expect(query["client_secret"] == nil)
-        #expect(query["scope"] == "offline_access User.Read Chat.Read")
+        #expect(query["scope"] == "offline_access User.Read User.ReadBasic.All Chat.Read")
         #expect(query["login_hint"] == nil)
 
         let hintedURL = try client.authorizationURL(configuration: config, pkce: pkce, loginHint: "  mina+work@northwind.example ")
@@ -169,10 +169,10 @@ struct EntraOAuthTests {
         }
 
         let readAll = EntraOAuthConfiguration.scopes(allowSend: false, includeCalendar: true, includeMail: true)
-        #expect(readAll == ["offline_access", "User.Read", "Chat.Read", "Calendars.Read", "Mail.Read"])
+        #expect(readAll == ["offline_access", "User.Read", "User.ReadBasic.All", "Chat.Read", "Calendars.Read", "Mail.Read"])
 
         let writeAll = EntraOAuthConfiguration.scopes(allowSend: true, includeCalendar: true, includeMail: true)
-        #expect(writeAll == ["offline_access", "User.Read", "Chat.Read", "ChatMessage.Send", "Calendars.ReadWrite", "Mail.ReadWrite", "Mail.Send"])
+        #expect(writeAll == ["offline_access", "User.Read", "User.ReadBasic.All", "Chat.Read", "ChatMessage.Send", "Calendars.ReadWrite", "Mail.ReadWrite", "Mail.Send"])
     }
 
     @Test("Invalid registration or tenant paths stop before the browser or token exchange")

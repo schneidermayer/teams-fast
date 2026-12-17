@@ -36,7 +36,7 @@ struct ConnectWorkAccountSheet: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Sign in to Microsoft Teams")
                         .font(.title2.weight(.semibold))
-                    Text("Use your work account. Sign in separately for each organization, such as SBB and Zühlke.")
+                    Text("Sign in separately for each organization.")
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -48,13 +48,10 @@ struct ConnectWorkAccountSheet: View {
                         TextField("Work email (optional)", text: $loginHint)
                             .textContentType(.emailAddress)
                             .controlSize(.large)
-                        Text("Leave this blank to choose an account with Microsoft.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        TextField("Workspace name (e.g. SBB or Zühlke)", text: $displayName)
+                        TextField("Workspace name (optional)", text: $displayName)
                     }
                 } else {
-                    TextField("Workspace label", text: $displayName)
+                    TextField("Workspace name", text: $displayName)
                     SecureField("Delegated Graph access token", text: $accessToken)
                 }
 
@@ -191,11 +188,7 @@ struct ConnectWorkAccountSheet: View {
             tenantID: tenantID,
             redirectURI: selectedRedirectURI,
             scopes: usesMicrosoftTeamsClient && authMode == .pkce
-                ? EntraOAuthConfiguration.teamsScopes(
-                    allowSend: allowSend,
-                    includeCalendar: includeCalendar,
-                    includeMail: includeMail
-                )
+                ? EntraOAuthConfiguration.microsoftTeamsScopes
                 : EntraOAuthConfiguration.scopes(
                     allowSend: allowSend,
                     includeCalendar: includeCalendar,

@@ -5,6 +5,7 @@ public enum WorkspaceSection: String, CaseIterable, Sendable, Identifiable {
     case chat
     case calendar
     case mail
+    case calls
 
     public var id: String { rawValue }
 
@@ -14,6 +15,7 @@ public enum WorkspaceSection: String, CaseIterable, Sendable, Identifiable {
         case .chat: return "Chat"
         case .calendar: return "Calendar"
         case .mail: return "Mail"
+        case .calls: return "Calls"
         }
     }
 }
@@ -61,14 +63,6 @@ public enum ConversationKind: String, Hashable, Sendable, Codable, CaseIterable 
     case group
     case channel
 
-    public var sectionTitle: String {
-        switch self {
-        case .direct: return "Direct Chats"
-        case .group: return "Group Chats"
-        case .channel: return "Channels"
-        }
-    }
-
     public var accessibleKindLabel: String {
         switch self {
         case .direct: return "direct chat"
@@ -82,9 +76,13 @@ public struct Conversation: Equatable, Sendable, Identifiable, Codable {
     public let key: ConversationKey
     public var id: ConversationKey { key }
     public var chatID: ChatID { key.chatID }
+    public var isMeeting: Bool { kind == .group && (chatID.rawValue.contains("meeting_") || subtitle == "Meeting chat") }
     public let kind: ConversationKind
-    public let title: String
-    public let subtitle: String?
+    public var title: String
+    public var subtitle: String?
+    public let peerID: UserID?
+    public let preview: String?
+    public var callRecipients: [String]?
     public let participants: [String]
     public var lastActivityAt: Date
     public var unreadCount: Int
@@ -98,7 +96,10 @@ public struct Conversation: Equatable, Sendable, Identifiable, Codable {
         participants: [String] = [],
         lastActivityAt: Date,
         unreadCount: Int = 0,
-        lastReadMessageID: MessageID? = nil
+        lastReadMessageID: MessageID? = nil,
+        peerID: UserID? = nil,
+        preview: String? = nil,
+        callRecipients: [String]? = nil
     ) {
         self.key = key
         self.kind = kind
@@ -108,6 +109,9 @@ public struct Conversation: Equatable, Sendable, Identifiable, Codable {
         self.lastActivityAt = lastActivityAt
         self.unreadCount = unreadCount
         self.lastReadMessageID = lastReadMessageID
+        self.peerID = peerID
+        self.preview = preview
+        self.callRecipients = callRecipients
     }
 }
 
@@ -142,6 +146,8 @@ public struct ChatMessage: Equatable, Sendable, Identifiable, Codable {
     public var id: MessageKey { key }
     public var messageID: MessageID { key.messageID }
     public let senderName: String
+    public let senderID: UserID?
+    public let mentions: [Mention]?
     public let isFromCurrentUser: Bool
     public let body: String
     public let timestamp: Date
@@ -155,10 +161,14 @@ public struct ChatMessage: Equatable, Sendable, Identifiable, Codable {
         body: String,
         timestamp: Date,
         parentMessageID: MessageID? = nil,
-        reactions: [MessageReaction] = []
+        reactions: [MessageReaction] = [],
+        senderID: UserID? = nil,
+        mentions: [Mention]? = nil
     ) {
         self.key = key
         self.senderName = senderName
+        self.senderID = senderID
+        self.mentions = mentions
         self.isFromCurrentUser = isFromCurrentUser
         self.body = body
         self.timestamp = timestamp
@@ -203,6 +213,7 @@ public struct MessagePage: Equatable, Sendable {
 }
 
 public struct DraftState: Equatable, Sendable, Codable {
+    public internal(set) var mentions: [Mention]?
     public var text: String
     public var replyingToMessageID: MessageID?
 

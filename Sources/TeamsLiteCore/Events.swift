@@ -4,11 +4,13 @@ public struct SendReplyCommand: Equatable, Sendable {
     public let id: UUID
     public let destination: Destination
     public let body: String
+    public let mentions: [Mention]
 
-    public init(id: UUID = UUID(), destination: Destination, body: String) {
+    public init(id: UUID = UUID(), destination: Destination, body: String, mentions: [Mention] = []) {
         self.id = id
         self.destination = destination
         self.body = body
+        self.mentions = mentions
     }
 }
 

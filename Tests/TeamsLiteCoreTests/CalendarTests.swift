@@ -2,8 +2,65 @@ import Foundation
 import Testing
 @testable import TeamsLiteCore
 
-@Suite("Calendar Isolation, RSVP, CRUD, Handoff, Cache, and Graph Adapter")
+@Suite("Calendar")
 struct CalendarTests {
+    @Test("Overlapping meetings share the column and overnight meetings stop at the day boundary")
+    func weekGrid() throws {
+        let day = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 14)))
+        func meeting(_ start: Int, _ end: Int, allDay: Bool = false) -> CalendarEvent {
+            CalendarEvent(
+                key: CalendarEventKey(accountID: AccountID("A"), eventID: CalendarEventID(String(start))),
+                subject: "Review", start: day.addingTimeInterval(Double(start * 60)),
+                end: day.addingTimeInterval(Double(end * 60)), isAllDay: allDay, organizerName: "Mina"
+            )
+        }
+        let blocks = CalendarBlock.layout([
+            meeting(-30, 60), meeting(0, 1440, allDay: true), meeting(30, 45),
+            meeting(60, 65), meeting(1430, 1490)
+        ], on: day)
+        #expect(blocks.map(\.startMinute) == [0, 30, 60, 1430])
+        #expect(blocks.map(\.endMinute) == [60, 45, 75, 1440])
+        #expect(blocks.map(\.lane) == [0, 1, 0, 0])
+        #expect(blocks.map(\.laneCount) == [2, 2, 1, 1])
+    }
+
+    @Test("Opening another day selects a visible event and reuses the loaded calendar range")
+    @MainActor
+    func calendarNavigation() async throws {
+        let profile = DemoFixtures.makeDemoPair().cedar.profile
+        let coordinator = AppCoordinator(credentialStore: InMemoryCredentialStore())
+        let monday = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 14, hour: 9)))
+        let transport = MockHTTPTransport { request in
+            let url = try #require(request.url)
+            let events = [0, 1, 5].map { offset in
+                let start = monday.addingTimeInterval(Double(offset * 86400))
+                let end = start.addingTimeInterval(1800)
+                return """
+                {"id":"\(offset)","start":{"dateTime":"\(start.ISO8601Format())"},"end":{"dateTime":"\(end.ISO8601Format())"}}
+                """
+            }
+            return (Data("{\"value\":[\(events.joined(separator: ","))]}".utf8),
+                    HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        let workspace = try coordinator.connectGraphAccount(
+            profile: profile,
+            configuration: GraphClientConfiguration(clientID: "c", tenantID: profile.tenantID.rawValue, scopes: ["Calendars.Read"]),
+            credentials: StoredAccountCredentials(
+                accountID: profile.id, tenantID: profile.tenantID, userID: profile.userID, accessToken: "token"
+            ), transport: transport
+        )
+        workspace.calendarViewMode = .day
+        workspace.calendarFocusDate = monday.addingTimeInterval(86400)
+        await workspace.showCalendarWindow()
+        #expect(workspace.selectedCalendarEventID == CalendarEventID("1"))
+        workspace.calendarViewMode = .week
+        workspace.selectCalendarEvent(CalendarEventID("5"))
+        await workspace.showCalendarWindow()
+        #expect(workspace.calendarViewMode == .day)
+        #expect(workspace.selectedCalendarEventID == CalendarEventID("5"))
+        #expect(transport.recordedRequests().count == 1)
+    }
+
     @Test("Colliding evt-standup events stay strictly isolated across Cedar and Harbor", arguments: [false, true])
     @MainActor
     func calendarIsolationWithCollidingIDs(sameTenant: Bool) async throws {
@@ -20,7 +77,6 @@ struct CalendarTests {
         #expect(harborEvent.subject.contains("[Harbor]"))
         #expect(cedarEvent.key.accountID != harborEvent.key.accountID)
 
-        // openCalendarEvent routes to exact account and switches to .calendar
         #expect(coordinator.openCalendarEvent(
             accountID: harbor.accountID,
             sessionGeneration: harbor.sessionGeneration,
@@ -30,7 +86,6 @@ struct CalendarTests {
         #expect(harbor.activeSection == .calendar)
         #expect(harbor.selectedCalendarEventID == standup)
 
-        // Stale generation is rejected
         #expect(!coordinator.openCalendarEvent(
             accountID: harbor.accountID,
             sessionGeneration: harbor.sessionGeneration.next(),
@@ -38,7 +93,7 @@ struct CalendarTests {
         ))
     }
 
-    @Test("RSVP updates only target account, rolls back on failure, and ignores removed accounts")
+    @Test("RSVP, creation and deletion affect only the chosen account and preserve state on failure")
     @MainActor
     func rsvpUpdateRollbackAndCreateDelete() async throws {
         let (coordinator, services) = AppCoordinator.makeDemoCoordinator()
@@ -49,20 +104,17 @@ struct CalendarTests {
         let cedarService = try #require(services[cedar.accountID])
         let standup = CalendarEventID("evt-standup")
 
-        // Decline Cedar's evt-standup -> Harbor stays accepted
         let ok = await cedar.respondToCalendarEvent(standup, response: .declined)?.value
         #expect(ok == true)
         #expect(cedar.calendarEvents.first { $0.eventID == standup }?.responseStatus == .declined)
         #expect(harbor.calendarEvents.first { $0.eventID == standup }?.responseStatus == .accepted)
 
-        // Rollback on failure
         await cedarService.setFailNextCalendarMutationOnce(reason: "Calendar offline")
         let failed = await cedar.respondToCalendarEvent(standup, response: .accepted)?.value
         #expect(failed == false)
         #expect(cedar.calendarEvents.first { $0.eventID == standup }?.responseStatus == .declined)
         #expect(cedar.calendarErrorMessage == "Calendar offline")
 
-        // Create and delete event stay isolated to Cedar
         let start = DemoFixtures.baseDate.addingTimeInterval(6 * 3600)
         let created = await cedar.createCalendarEvent(
             subject: "Cedar Planning",
@@ -137,7 +189,6 @@ struct CalendarTests {
             }
         }
 
-        // Read-only service without Calendar scope has supportsCalendar == false
         let chatOnly = GraphChatService(
             profile: profile,
             configuration: GraphClientConfiguration(clientID: "c", tenantID: "t-c", scopes: ["Chat.Read"], allowSend: false),
@@ -146,7 +197,6 @@ struct CalendarTests {
         )
         #expect(!chatOnly.supportsCalendar)
 
-        // Read-only Calendar service reads events but blocks mutations
         let readOnlyCal = GraphChatService(
             profile: profile,
             configuration: GraphClientConfiguration(clientID: "c", tenantID: "t-c", scopes: ["Chat.Read", "Calendars.Read"], allowSend: false),
@@ -168,20 +218,19 @@ struct CalendarTests {
             _ = try await readOnlyCal.respondToCalendarEvent(accountID: profile.id, sessionGeneration: SessionGeneration(1), eventID: CalendarEventID("g-evt-1"), response: .accepted)
         }
 
-        // Writable Calendar service supports RSVP, create, and delete
         let writableCal = GraphChatService(
             profile: profile,
             configuration: GraphClientConfiguration(clientID: "c", tenantID: "t-c", scopes: ["Chat.Read", "Calendars.ReadWrite"], allowSend: true),
             tokenProvider: CredentialStoreTokenProvider(store: store),
             transport: transport
         )
-        let accepted = try await writableCal.respondToCalendarEvent(
+        try await writableCal.respondToCalendarEvent(
             accountID: profile.id,
             sessionGeneration: SessionGeneration(1),
             eventID: CalendarEventID("g-evt-1"),
             response: .accepted
         )
-        #expect(accepted.responseStatus == .accepted)
+        #expect(transport.recordedRequests().map(\.httpMethod) == ["GET", "POST"])
 
         let created = try await writableCal.createCalendarEvent(CreateCalendarEventRequest(
             accountID: profile.id,

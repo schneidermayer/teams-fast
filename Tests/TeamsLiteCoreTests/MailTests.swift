@@ -2,8 +2,24 @@ import Foundation
 import Testing
 @testable import TeamsLiteCore
 
-@Suite("Company Mail Isolation, Actions, Compose, Search, Cache, and Graph Adapter")
+@Suite("Mail")
 struct MailTests {
+    @Test("Long links keep their full destination and sent mail can be found by recipient")
+    func readableLinksAndRecipients() {
+        let link = "https://example.org/?id=" + String(repeating: "x", count: 100)
+        let message = MailMessage(
+            key: MailMessageKey(accountID: AccountID("A"), messageID: MailMessageID("mail")),
+            folderID: .sent, subject: "Review", from: MailAddress(name: "Mina", address: "mina@example.org"),
+            to: [MailAddress(name: "Elena", address: "e@example.org")], receivedAt: DemoFixtures.baseDate,
+            bodyPreview: "", bodyText: "Read <\(link)> now."
+        )
+        let body = message.readableBody
+        #expect(String(body.characters) == "Read <example.org/…> now.")
+        #expect(body.runs.compactMap(\.link).first?.absoluteString == link)
+        #expect(message.matches("elena"))
+        #expect(!MailComposeDraft(to: "mina@example.org, invalid", subject: "Test").canSend)
+    }
+
     @Test("Colliding mail-1 stays isolated across Cedar and Harbor and supports read, flag, archive, move, delete")
     @MainActor
     func mailIsolationAndManagementActions() async throws {
@@ -21,26 +37,22 @@ struct MailTests {
         #expect(cedar.totalUnreadMailCount == 2)
         #expect(harbor.totalUnreadMailCount == 1)
 
-        // Mark Cedar's mail-1 read -> Cedar unread drops to 1, Harbor stays 1
         let readOK = await cedar.setMailRead(mail1, isRead: true)?.value
         #expect(readOK == true)
         #expect(cedar.totalUnreadMailCount == 1)
         #expect(harbor.totalUnreadMailCount == 1)
 
-        // Toggle flag on Cedar's mail-1
         let wasFlagged = cedarMail.isFlagged
         let flagOK = await cedar.toggleMailFlag(mail1)?.value
         #expect(flagOK == true)
         #expect(cedar.mailMessages(in: .inbox).first { $0.messageID == mail1 }?.isFlagged == !wasFlagged)
         #expect(harbor.mailMessages(in: .inbox).first { $0.messageID == mail1 }?.isFlagged == true)
 
-        // Archive moves mail-1 out of Inbox into Archive
         #expect(await cedar.archiveMail(mail1) == true)
         #expect(!cedar.mailMessages(in: .inbox).contains { $0.messageID == mail1 })
         #expect(cedar.mailMessages(in: .archive).contains { $0.messageID == mail1 })
         #expect(harbor.mailMessages(in: .inbox).contains { $0.messageID == mail1 })
 
-        // Delete removes only Cedar's mail-1
         #expect(await cedar.deleteMail(mail1) == true)
         #expect(!cedar.mailMessages(in: .archive).contains { $0.messageID == mail1 })
         #expect(harbor.mailMessages(in: .inbox).contains { $0.messageID == mail1 })
@@ -69,7 +81,6 @@ struct MailTests {
         #expect(cedar.mailMessages(in: .sent).contains { $0.messageID == sent.messageID })
         #expect(!harbor.mailMessages(in: .sent).contains { $0.messageID == sent.messageID })
 
-        // Reply & forward builders
         let inboxMsg = try #require(cedar.mailMessages(in: .inbox).first)
         let replyDraft = MailComposeDraft.reply(to: inboxMsg, replyAll: true, currentUserEmail: "mina@northwind.example")
         #expect(replyDraft.subject.hasPrefix("Re:"))
@@ -79,7 +90,6 @@ struct MailTests {
         #expect(fwdDraft.subject.hasPrefix("Fwd:"))
         #expect(fwdDraft.replyToMessageID == nil)
 
-        // Search isolated vs all workspaces
         let currentHits = coordinator.searchMail(matching: "Sensor Bay", scope: .currentWorkspace)
         #expect(currentHits.isEmpty)
 
@@ -88,7 +98,8 @@ struct MailTests {
         let harborHit = try #require(allHits.first)
         #expect(harborHit.accountID == harbor.accountID)
 
-        // Open mail routes to Harbor Mail section
+        harbor.mailFilter = .flagged
+        harbor.mailSearchQuery = "not here"
         #expect(coordinator.openMail(
             accountID: harborHit.accountID,
             sessionGeneration: harborHit.sessionGeneration,
@@ -98,6 +109,7 @@ struct MailTests {
         #expect(coordinator.selectedAccountID == harbor.accountID)
         #expect(harbor.activeSection == .mail)
         #expect(harbor.selectedMailID == harborHit.messageID)
+        #expect(harbor.filteredMailMessages.contains { $0.messageID == harborHit.messageID })
     }
 
     @Test("Graph Mail endpoints parse folders/messages, strip HTML, mutate, send, and enforce read-only")
@@ -173,7 +185,7 @@ struct MailTests {
         #expect(readOnlyMail.supportsMail)
         let folders = try await readOnlyMail.listMailFolders(accountID: profile.id, sessionGeneration: SessionGeneration(1))
         #expect(folders.first?.kind == .inbox)
-        let messages = try await readOnlyMail.listMailMessages(accountID: profile.id, sessionGeneration: SessionGeneration(1), folderID: .inbox, limit: 20)
+        let messages = try await readOnlyMail.listMailMessages(accountID: profile.id, sessionGeneration: SessionGeneration(1), folderID: .inbox, nextPage: nil).messages
         #expect(messages.first?.bodyText == "Please review Q1 budget.")
         #expect(messages.first?.importance == .high)
 
@@ -212,18 +224,22 @@ struct MailTests {
                     {"id":"C","displayName":"Archiv"}
                 ]}
                 """
-            case "inbox": json = #"{"id":"A"}"#
-            case "sentitems": json = #"{"id":"B"}"#
-            case "archive": json = #"{"id":"C"}"#
             case "messages":
                 #expect(url.path.hasSuffix("/mailFolders/A/messages"))
+                if url.query == "page=2" {
+                    json = """
+                    {"value":[{"id":"m"},{"id":"older"}],
+                     "@odata.nextLink":"https://graph.microsoft.com/v1.0/me/mailFolders/B/messages?page=3"}
+                    """
+                    break
+                }
                 json = """
                 {"value":[{
                     "id":"m","parentFolderId":"A","subject":"Review",
                     "from":{"emailAddress":{"address":"sender@example.com"}},
                     "replyTo":[{"emailAddress":{"address":"replies@example.com"}}],
                     "ccRecipients":[{"emailAddress":{"address":"cc@example.com"}}],"isRead":false
-                }]}
+                }],"@odata.nextLink":"https://graph.microsoft.com/v1.0/me/mailFolders/A/messages?page=2"}
                 """
             case "m":
                 #expect(request.httpMethod == "PATCH")
@@ -252,7 +268,12 @@ struct MailTests {
             ), transport: transport
         )
         await workspace.loadMail()
+        #expect(transport.recordedRequests().count == 2)
         #expect(workspace.selectedMailFolderID == MailFolderID("A"))
+        #expect(workspace.hasOlderMail)
+        await workspace.loadOlderMail()
+        #expect(!workspace.hasOlderMail)
+        #expect(workspace.filteredMailMessages.map(\.messageID.rawValue) == ["m", "older"])
         #expect(workspace.selectedMailFolder?.totalCount == 215)
         #expect(workspace.totalUnreadMailCount == 85)
         let message = try #require(workspace.selectedMailMessage)
@@ -287,6 +308,8 @@ struct MailTests {
             ), transport: transport
         )
         await workspace.loadInitial()
+        await workspace.loadCalendar()
+        await workspace.loadMail()
         #expect(workspace.connectionState.isConnected)
         #expect(workspace.calendarErrorMessage?.contains("403") == true)
         #expect(workspace.mailErrorMessage?.contains("403") == true)

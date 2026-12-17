@@ -29,7 +29,7 @@ struct TeamsLiteApp: App {
             accountRegistry: accountRegistry
         )
 
-        let isDemoLaunch = CommandLine.arguments.contains("--demo")
+        let isDemoLaunch = Bundle.main.bundleURL.pathExtension != "app" || CommandLine.arguments.contains("--demo")
         let restored = isDemoLaunch ? [] : coordinator.restorePersistedAccounts()
 
         if let firstRestored = restored.first {
@@ -80,7 +80,7 @@ struct TeamsLiteCommands: Commands {
             }
             .keyboardShortcut("k", modifiers: .command)
 
-            Button("Search Messages") {
+            Button("Search Workspace") {
                 coordinator.messageSearchScope = .currentWorkspace
                 coordinator.isMessageSearchPresented = true
             }
@@ -151,25 +151,17 @@ struct TeamsLiteCommands: Commands {
             }
         }
 
-        CommandMenu("Demo") {
-            Button("Inject Message in Other Account") {
-                Task { @MainActor in
-                    await coordinator.injectDemoMessageIntoOtherAccount()
+        if let account = coordinator.selectedWorkspace, coordinator.isDemoAccount(account.accountID) {
+            CommandMenu("Demo") {
+                Button("Inject Message in Other Account") {
+                    Task { await coordinator.injectDemoMessageIntoOtherAccount() }
                 }
-            }
-            .keyboardShortcut("i", modifiers: [.command, .shift])
-
-            Button("Fail Next Send Once") {
-                Task { @MainActor in
-                    await coordinator.failNextSendOnceInSelectedAccount()
+                .keyboardShortcut("i", modifiers: [.command, .shift])
+                Button("Fail Next Send Once") {
+                    Task { await coordinator.failNextSendOnceInSelectedAccount() }
                 }
-            }
-
-            if let cedar = coordinator.orderedWorkspaces.first {
-                Button(cedar.connectionState.isConnected ? "Simulate \(cedar.profile.displayName) Offline" : "Reconnect \(cedar.profile.displayName)") {
-                    Task { @MainActor in
-                        await coordinator.toggleAvailability(for: cedar.accountID)
-                    }
+                Button(account.connectionState.isConnected ? "Simulate Offline" : "Reconnect") {
+                    Task { await coordinator.toggleAvailability(for: account.accountID) }
                 }
             }
         }

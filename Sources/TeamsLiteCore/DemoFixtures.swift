@@ -26,7 +26,6 @@ public struct AccountSeed: Equatable, Sendable {
 }
 
 public enum DemoFixtures {
-    /// Fixed deterministic anchor timestamp (2026-12-14 09:00:00 UTC).
     public static let baseDate = Date(timeIntervalSince1970: 1_797_238_800)
 
     public static func makeDemoPair(sameTenant: Bool = false) -> (cedar: AccountSeed, harbor: AccountSeed) {

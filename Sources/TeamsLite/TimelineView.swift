@@ -7,235 +7,135 @@ struct TimelineView: View {
     let workspace: AccountWorkspace
     var focusedTarget: FocusState<FocusTarget?>.Binding
 
-    @State private var jumpToBottomToken: UUID = UUID()
-    @State private var pendingMeetingHandoff: MeetingHandoffRequest?
+    @State private var jumpToBottomToken = UUID()
+    @State private var pendingMeeting: MeetingHandoffRequest?
 
     var body: some View {
         VStack(spacing: 0) {
-            headerBar
-
-            Divider()
-
-            if case .unavailable(let reason) = workspace.connectionState {
-                unavailableBanner(reason: reason)
+            if let conversation = workspace.selectedConversation {
+                header(conversation)
                 Divider()
             }
 
+            if case .unavailable(let reason) = workspace.connectionState {
+                HStack {
+                    Label(reason, systemImage: "wifi.exclamationmark")
+                    Spacer()
+                    Button("Reconnect") {
+                        Task { await coordinator.reconnectAccount(workspace.accountID) }
+                    }
+                }
+                .padding(10)
+                .background(.orange.opacity(0.12))
+            }
+
             if let conversation = workspace.selectedConversation {
-                if workspace.hasMoreMessages(for: conversation.chatID) {
-                    loadOlderBar(for: conversation.chatID)
-                    Divider()
+                let chatID = conversation.chatID
+                if workspace.hasMoreMessages(for: chatID) {
+                    let loading = workspace.isLoadingOlderMessages(for: chatID)
+                    Button(loading ? "Loading…" : "Load older messages") {
+                        Task { await workspace.loadOlderMessages(for: chatID) }
+                    }
+                    .disabled(loading)
+                    .buttonStyle(.borderless)
+                    .font(.callout)
+                    .padding(.vertical, 6)
                 }
 
-                ZStack(alignment: .bottomTrailing) {
-                    NativeTimelineView(
-                        workspace: workspace,
-                        conversation: conversation,
-                        snapshot: workspace.timelineSnapshot(for: conversation.chatID),
-                        timelineRevision: workspace.timelineRevision,
-                        activeReplyRootID: workspace.draft(for: conversation.chatID).replyingToMessageID,
-                        highlightedMessageKey: coordinator.highlightedMessageKey,
-                        scrollTargetMessageKey: coordinator.scrollTargetMessageKey,
-                        scrollTargetToken: coordinator.scrollTargetToken,
-                        jumpToBottomToken: jumpToBottomToken,
-                        onReplyInThread: { messageID in
-                            workspace.setReplyingTo(messageID, for: conversation.chatID)
-                            focusedTarget.wrappedValue = .composer
-                        },
-                        onToggleReaction: { emoji, messageID in
-                            _ = workspace.toggleReaction(emoji: emoji, on: messageID, in: conversation.chatID)
-                        },
-                        onOpenMeetingURL: { url in
-                            if let request = coordinator.meetingHandoffRequest(
-                                for: url,
-                                in: conversation,
-                                workspace: workspace
-                            ) {
-                                pendingMeetingHandoff = request
-                            }
-                        },
-                        onScrollAnchorChanged: { chatID, anchor in
-                            workspace.updateScrollAnchor(anchor, for: chatID)
-                        }
-                    )
-
-                    let unseenBelow = workspace.unseenBelowCount(for: conversation.chatID)
-                    if unseenBelow > 0 {
+                NativeTimelineView(
+                    workspace: workspace,
+                    conversation: conversation,
+                    snapshot: workspace.timelineSnapshot(for: chatID),
+                    timelineRevision: workspace.timelineRevision,
+                    canLoadPhotos: workspace.canLoadPhotos,
+                    activeReplyRootID: workspace.draft(for: chatID).replyingToMessageID,
+                    highlightedMessageKey: coordinator.highlightedMessageKey,
+                    scrollTargetMessageKey: coordinator.scrollTargetMessageKey,
+                    scrollTargetToken: coordinator.scrollTargetToken,
+                    jumpToBottomToken: jumpToBottomToken,
+                    onReply: { messageID in
+                        workspace.setReplyingTo(messageID, for: chatID)
+                        focusedTarget.wrappedValue = .composer
+                    },
+                    onOpenMeeting: { url in
+                        pendingMeeting = coordinator.meetingHandoffRequest(for: url, in: conversation, workspace: workspace)
+                    }
+                )
+                .overlay(alignment: .bottomTrailing) {
+                    let unseen = workspace.unseenBelowCount(for: chatID)
+                    if unseen > 0 {
                         Button {
-                            workspace.jumpToBottom(for: conversation.chatID)
+                            workspace.jumpToBottom(for: chatID)
                             jumpToBottomToken = UUID()
                         } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "arrow.down")
-                                    .font(.caption.weight(.semibold))
-                                Text("\(unseenBelow) new \(unseenBelow == 1 ? "message" : "messages")")
-                                    .font(.caption.weight(.semibold))
-                            }
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(TeamsPalette.brand, in: Capsule())
-                            .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
+                            Label("\(unseen) new \(unseen == 1 ? "message" : "messages")", systemImage: "arrow.down")
                         }
-                        .buttonStyle(.plain)
-                        .padding(.trailing, 18)
-                        .padding(.bottom, 14)
-                        .accessibilityLabel("Jump to \(unseenBelow) new messages at bottom")
+                        .buttonStyle(.borderedProminent)
+                        .tint(TeamsPalette.brand)
+                        .padding(14)
                     }
                 }
 
-                Divider()
-
-                ComposerView(
-                    workspace: workspace,
-                    chatID: conversation.chatID,
-                    focusedTarget: focusedTarget
-                )
+                ComposerView(workspace: workspace, chatID: chatID, focusedTarget: focusedTarget)
+                    .id(conversation.key)
             } else {
                 ContentUnavailableView(
                     "Select a Conversation",
                     systemImage: "bubble.left.and.bubble.right",
-                    description: Text("Choose a chat or channel from the list, or press ⌘K to jump.")
+                    description: Text("Choose a chat or channel, or press ⌘K to jump.")
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(TeamsPalette.canvas)
-        .alert(
-            "Open Meeting in Browser",
-            isPresented: Binding(
-                get: { pendingMeetingHandoff != nil },
-                set: { if !$0 { pendingMeetingHandoff = nil } }
-            ),
-            presenting: pendingMeetingHandoff
-        ) { request in
-            Button("Open in Browser") {
-                NSWorkspace.shared.open(request.url)
-                pendingMeetingHandoff = nil
-            }
-            Button("Cancel", role: .cancel) {
-                pendingMeetingHandoff = nil
-            }
-        } message: { request in
-            Text("Hand off this meeting link to your default browser for \(request.accountDisplayName) (\(request.userDisplayName) · \(request.tenantName))?\n\n\(request.url.absoluteString)")
-        }
-    }
-
-    private var headerBar: some View {
-        HStack(spacing: 12) {
-            if let conversation = workspace.selectedConversation {
-                if conversation.kind == .channel {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(TeamsPalette.brand.opacity(0.14))
-                        .frame(width: 30, height: 30)
-                        .overlay(
-                            Image(systemName: "number")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(TeamsPalette.brand)
-                        )
-                } else {
-                    AvatarBadgeView(
-                        name: conversation.title,
-                        size: 30,
-                        tint: workspace.profile.badgeTone.color,
-                        showPresence: conversation.kind == .direct,
-                        isOnline: workspace.connectionState.isConnected
-                    )
-                }
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(conversation.iconPairedTitle)
-                        .font(.system(size: 15, weight: .bold))
-                        .lineLimit(1)
-
-                    if let subtitle = conversation.subtitle, !subtitle.isEmpty {
-                        Text(subtitle)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-
-                // Authentic Teams active tab indicator
-                VStack(spacing: 4) {
-                    Text(conversation.kind == .channel ? "Posts" : "Chat")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(TeamsPalette.brand)
-                    Rectangle()
-                        .fill(TeamsPalette.brand)
-                        .frame(width: 36, height: 2.5)
-                        .clipShape(Capsule())
-                }
-                .padding(.leading, 12)
-                .padding(.top, 8)
-            } else {
-                Text(workspace.profile.displayName)
-                    .font(.headline)
-            }
-
-            Spacer()
-
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(workspace.connectionState.isConnected ? workspace.profile.badgeTone.color : .orange)
-                    .frame(width: 7, height: 7)
-                Text("\(workspace.profile.displayName) · \(workspace.profile.tenantName)")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(Color.primary.opacity(0.05), in: Capsule())
-        }
-        .padding(.horizontal, 16)
-        .frame(height: 50)
         .background(TeamsPalette.card)
-    }
-
-    private func loadOlderBar(for chatID: ChatID) -> some View {
-        let isLoading = workspace.isLoadingOlderMessages(for: chatID)
-        return HStack(spacing: 8) {
-            Spacer()
-            if isLoading {
-                ProgressView()
-                    .controlSize(.small)
-                Text("Loading older messages…")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                Button {
-                    Task { @MainActor in await workspace.loadOlderMessages(for: chatID) }
-                } label: {
-                    Label("Load older messages", systemImage: "clock.arrow.circlepath")
-                        .font(.caption)
-                        .fontWeight(.medium)
-                }
-                .buttonStyle(.borderless)
-                .foregroundStyle(TeamsPalette.brand)
-            }
-            Spacer()
+        .alert("Open Meeting in Browser", isPresented: Binding(
+            get: { pendingMeeting != nil },
+            set: { if !$0 { pendingMeeting = nil } }
+        ), presenting: pendingMeeting) { meeting in
+            Button("Open in Browser") { NSWorkspace.shared.open(meeting.url) }
+            Button("Cancel", role: .cancel) {}
+        } message: { meeting in
+            Text("\(meeting.accountDisplayName) · \(meeting.userDisplayName)\n\n\(meeting.url.absoluteString)")
         }
-        .padding(.vertical, 6)
-        .background(TeamsPalette.card)
     }
 
-    private func unavailableBanner(reason: String) -> some View {
+    private func header(_ conversation: Conversation) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: "wifi.exclamationmark")
-                .foregroundStyle(.orange)
-            Text(reason)
-                .font(.callout)
-            Spacer()
-            Button("Reconnect") {
-                Task { @MainActor in await coordinator.reconnectAccount(workspace.accountID) }
+            if conversation.kind == .direct {
+                ProfileAvatar(workspace: workspace, userID: conversation.peerID, name: conversation.title, size: 32)
+            } else {
+                Image(systemName: conversation.kind.symbolName)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(TeamsPalette.brand)
+                    .frame(width: 32, height: 32)
+                    .background(TeamsPalette.brandTint, in: RoundedRectangle(cornerRadius: 8))
             }
-            .buttonStyle(.borderedProminent)
-            .tint(TeamsPalette.brand)
-            .controlSize(.small)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(conversation.iconPairedTitle)
+                    .font(.system(size: 16, weight: .semibold))
+                if conversation.kind == .channel, let team = conversation.subtitle {
+                    Text(team).font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            .lineLimit(1)
+            .help(conversation.title)
+
+            Spacer()
+            CallButtons(workspace: workspace, conversation: conversation)
+                .id(conversation.key)
+            Button {
+                coordinator.messageSearchScope = .currentWorkspace
+                coordinator.isMessageSearchPresented = true
+            } label: {
+                Image(systemName: "magnifyingglass")
+            }
+            .buttonStyle(.plain)
+            .help("Search this workspace (⌘F)")
+            .accessibilityLabel("Search this workspace")
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(Color.orange.opacity(0.12))
+        .padding(.horizontal, 20)
+        .frame(height: 56)
     }
 }

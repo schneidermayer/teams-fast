@@ -1,16 +1,12 @@
 import Foundation
 
-/// Teams desktop chat transport. Microsoft issues an AAD token for
-/// api.spaces.skype.com, then authz returns the regional chat service and a
-/// Skype token. Both tokens stay scoped to this account and the returned host.
+/// Teams desktop chat. Authz supplies the account's regional endpoint and Skype token.
 public actor TeamsNativeChatService: ChatService {
     public let profile: AccountProfile
     public let configuration: GraphClientConfiguration
     public nonisolated var isReadOnly: Bool { !configuration.allowSend }
     public nonisolated var supportsChannels: Bool { configuration.includeChannels }
     public nonisolated var canSendChannelMessages: Bool { supportsChannels && !isReadOnly }
-    public nonisolated var supportsCalendar: Bool { false }
-    public nonisolated var supportsMail: Bool { false }
 
     private struct Settings: Sendable {
         let chatService: URL
@@ -20,8 +16,10 @@ public actor TeamsNativeChatService: ChatService {
     private let tokenProvider: any GraphTokenProvider
     private let transport: any HTTPTransport
     private var cachedSettings: Settings?
-    private var nextLinkByChat: [ChatID: URL] = [:]
+    private var history: [ChatID: MessageHistoryCursor] = [:]
     private var kindsByChat: [ChatID: ConversationKind] = [:]
+    private var reactionKeys: [String: String] = [:]
+    private var rosters: [ChatID: [UserID]] = [:]
     private var memberNames: [UserID: String] = [:]
 
     public init(
@@ -31,6 +29,7 @@ public actor TeamsNativeChatService: ChatService {
         transport: any HTTPTransport = URLSessionHTTPTransport()
     ) {
         self.profile = profile
+        memberNames[profile.userID] = profile.userDisplayName
         self.configuration = configuration
         self.tokenProvider = tokenProvider
         self.transport = transport
@@ -57,63 +56,109 @@ public actor TeamsNativeChatService: ChatService {
             guard let next = Self.nextPage(response.metadata, after: url) else { break }
             url = next
         }
-        let now = Date()
-
-        return conversations.compactMap { conversation in
-            // Virtual feeds such as 48:notifications are not writable conversations.
-            guard !conversation.id.isEmpty, !conversation.id.hasPrefix("48:") else { return nil }
-            let properties = conversation.threadProperties
-            let members = conversation.members ?? properties?.members ?? []
-            let chatID = ChatID(conversation.id)
-            let kind = conversation.kind
-            kindsByChat[chatID] = kind
-            guard kind != .channel || configuration.includeChannels else { return nil }
-            for member in members {
-                if let id = userID(member.id), let name = member.displayName { memberNames[id] = name }
+        // A sparse roster can still be resolved from another conversation on the same account.
+        rosters.removeAll(keepingCapacity: true)
+        for chat in conversations {
+            if !chat.roster.isEmpty { cacheRoster(chat) }
+            if let id = userID(chat.lastMessage?.from), let name = trimmed(chat.lastMessage?.imDisplayName) {
+                memberNames[id] = name
             }
-            let participants = members.compactMap(\.displayName)
-            let otherNames = members.filter { userID($0.id) != profile.userID }.compactMap(\.displayName)
-            let topic = trimmed(properties?.topic)
-            let title: String
-            if let topic {
-                title = topic
-            } else if kind == .channel {
-                title = trimmed(properties?.displayName) ?? "Channel"
-            } else if kind == .direct {
-                title = otherNames.first ?? trimmed(conversation.lastMessage?.imDisplayName) ?? "Direct Chat"
-            } else if otherNames.isEmpty {
-                let lastSender = userID(conversation.lastMessage?.from) == profile.userID
-                    ? nil : trimmed(conversation.lastMessage?.imDisplayName)
-                title = lastSender.map { "Group with \($0)" } ?? "Group Chat"
-            } else if otherNames.count <= 3 {
-                title = otherNames.joined(separator: ", ")
-            } else {
-                title = "\(otherNames.prefix(3).joined(separator: ", ")) +\(otherNames.count - 3)"
-            }
+        }
+        return conversations.compactMap(mapConversation)
+    }
 
-            let activity = Self.messageDate(conversation.lastMessage) ?? now
-            let lastMessageID = conversation.lastMessage?.id.flatMap { Int64($0.value) }
-            let readHorizon = conversation.properties?.consumptionHorizon?
-                .split(separator: ";").first.flatMap { Int64($0) }
-            let fromCurrentUser = userID(conversation.lastMessage?.from) == profile.userID
-            let unread: Int
-            if fromCurrentUser {
-                unread = 0
-            } else if let lastMessageID {
-                unread = readHorizon.map { lastMessageID > $0 ? 1 : 0 } ?? 1
-            } else {
-                unread = 0
-            }
+    private func mapConversation(_ chat: TeamsConversation) -> Conversation? {
+        guard !chat.id.isEmpty, !chat.id.hasPrefix("48:") else { return nil }
+        let chatID = ChatID(chat.id)
+        let kind = chat.kind
+        kindsByChat[chatID] = kind
+        guard kind != .channel || supportsChannels else { return nil }
 
-            return Conversation(
-                key: ConversationKey(accountID: profile.id, chatID: chatID),
-                kind: kind,
-                title: title,
-                subtitle: kind == .direct ? "oneOnOne" : kind.rawValue,
-                participants: participants,
-                lastActivityAt: activity,
-                unreadCount: unread
-            )
+        let message = chat.lastMessage
+        let sender = userID(message?.from)
+        let mine = sender == profile.userID
+        let members = rosters[chatID] ?? []
+        let others = members.filter { $0 != profile.userID }
+        let topic = trimmed(chat.threadProperties?.topic) ?? trimmed(chat.threadProperties?.displayName)
+        let senderName = trimmed(message?.imDisplayName)
+        let peer: UserID?
+        let title: String
+        let subtitle: String?
+        switch kind {
+        case .direct:
+            peer = others.first ?? directPeer(chat.id) ?? (mine ? nil : sender)
+            let incoming = mine ? nil : senderName
+            let fallback = [topic, incoming].compactMap { $0 }.first { $0 != profile.userDisplayName }
+            title = peer.flatMap { memberNames[$0] } ?? fallback ?? "Direct Chat"
+            subtitle = nil
+        case .group:
+            peer = nil
+            let names = others.compactMap { memberNames[$0] }
+            let suffix = names.count > 3 ? " +\(names.count - 3)" : ""
+            let roster = names.prefix(3).joined(separator: ", ") + suffix
+            let fallback = chat.isMeeting ? "Meeting chat" : "Group Chat"
+            let lastSender = mine ? nil : senderName.map { "Group with \($0)" }
+            title = topic ?? trimmed(roster) ?? lastSender ?? fallback
+            subtitle = chat.isMeeting ? "Meeting chat" : (topic == nil ? nil : trimmed(roster))
+        case .channel:
+            peer = nil
+            title = trimmed(chat.threadProperties?.topicThreadTopic) ?? topic ?? "Channel"
+            subtitle = trimmed(chat.threadProperties?.spaceThreadTopic)
+        }
+
+        let preview = message?.text.map { body in
+            let author = mine ? "You" : (kind == .direct ? nil : senderName)
+            let prefix = author.map { "\($0): " } ?? ""
+            return prefix + body.prefix(160).replacingOccurrences(of: "\n", with: " ")
+        }
+        let horizon = chat.properties?.consumptionHorizon?.split(separator: ";").first.flatMap { Int64($0) }
+        let lastID = message?.id.flatMap { Int64($0.value) }
+        let unread = if let horizon, let lastID {
+            !mine && message?.isSystem == false && lastID > horizon
+        } else { false }
+        return Conversation(
+            key: ConversationKey(accountID: profile.id, chatID: chatID),
+            kind: kind, title: title, subtitle: subtitle,
+            participants: members.compactMap { memberNames[$0] },
+            lastActivityAt: message?.date ?? .distantPast,
+            unreadCount: unread ? 1 : 0, peerID: peer, preview: preview
+        )
+    }
+
+    // 1:1 IDs encode both participants as 19:<oid>_<oid>@unq.gbl.spaces.
+    private func directPeer(_ id: String) -> UserID? {
+        if id.hasPrefix("8:") { return userID(id) }
+        guard id.hasPrefix("19:"), id.hasSuffix("@unq.gbl.spaces") else { return nil }
+        let pair = id.dropFirst(3).dropLast("@unq.gbl.spaces".count).split(separator: "_").map(String.init)
+        guard pair.count == 2, let mine = pair.firstIndex(where: { userID($0) == profile.userID }) else { return nil }
+        return userID(pair[1 - mine])
+    }
+
+    private func cacheRoster(_ chat: TeamsConversation) {
+        var seen: Set<UserID> = []
+        rosters[ChatID(chat.id)] = chat.roster.compactMap { member in
+            guard let id = userID(member.id) else { return nil }
+            if let name = trimmed(member.displayName) { memberNames[id] = name }
+            return seen.insert(id).inserted ? id : nil
+        }
+    }
+
+    public func mentionCandidates(for destination: Destination) async throws -> [Mention] {
+        try verifyAccount(destination.accountID)
+        let chatID = destination.chatID
+        if let peer = directPeer(chatID.rawValue) {
+            rosters[chatID] = [peer]
+        } else if rosters[chatID] == nil {
+            let path = try conversationPath(chatID)
+            let settings = try await settings()
+            let url = try endpoint(settings.chatService, path, query: [("view", "msnp24Equivalent")])
+            let (data, _) = try await send(url, settings: settings)
+            let chat = try decode(TeamsConversation.self, from: data)
+            guard chat.id == chatID.rawValue else { throw ChatServiceError.conversationNotFound(chatID) }
+            cacheRoster(chat)
+        }
+        return (rosters[chatID] ?? []).filter { $0 != profile.userID }.map {
+            Mention(userID: $0, displayName: memberNames[$0] ?? "")
         }
     }
 
@@ -123,34 +168,29 @@ public actor TeamsNativeChatService: ChatService {
         before messageID: MessageID?
     ) async throws -> MessagePage {
         try verifyAccount(destination.accountID)
-        let path = try messagesPath(destination.chatID)
-        let settings = try await settings()
-        let requestURL: URL
-        if messageID != nil {
-            guard let next = nextLinkByChat[destination.chatID] else {
-                return MessagePage(conversationKey: destination.conversationKey, messages: [], hasMore: false)
-            }
-            requestURL = next
-        } else {
-            requestURL = try endpoint(
-                settings.chatService, path,
-                query: [
-                    ("view", "msnp24Equivalent|supportsMessageProperties"),
-                    ("pageSize", String(max(1, min(limit, 200)))),
-                    ("startTime", "1"),
-                ]
-            )
+        let path = try conversationPath(destination.chatID) + "/messages"
+        let next = messageID == nil ? nil : history[destination.chatID]?.next
+        if messageID != nil && next == nil {
+            return MessagePage(conversationKey: destination.conversationKey, messages: [], hasMore: false)
         }
+        let settings = try await settings()
+        let requestURL = try next ?? endpoint(settings.chatService, path, query: [
+            ("view", "msnp24Equivalent|supportsMessageProperties"),
+            ("pageSize", String(max(1, min(limit, 200)))),
+            ("startTime", "1"),
+        ])
 
         let (data, _) = try await send(requestURL, settings: settings)
         let response = try decode(TeamsMessageList.self, from: data)
         let messages = response.messages.compactMap { mapMessage($0, in: destination.chatID) }
             .sorted { $0.timestamp < $1.timestamp }
-        nextLinkByChat[destination.chatID] = Self.nextPage(response.metadata, after: requestURL)
+        if messageID != nil || history[destination.chatID] == nil {
+            history[destination.chatID] = MessageHistoryCursor(next: Self.nextPage(response.metadata, after: requestURL))
+        }
         return MessagePage(
             conversationKey: destination.conversationKey,
             messages: messages,
-            hasMore: nextLinkByChat[destination.chatID] != nil
+            hasMore: history[destination.chatID]?.next != nil
         )
     }
 
@@ -158,10 +198,10 @@ public actor TeamsNativeChatService: ChatService {
         let destination = command.destination
         try verifyWritable(destination)
         guard trimmed(command.body) != nil else { throw ChatServiceError.sendFailed("Enter a message.") }
-        let path = try messagesPath(destination.chatID, replyingTo: destination.threadRootMessageID)
+        let path = try conversationPath(destination.chatID, replyingTo: destination.threadRootMessageID) + "/messages"
         let settings = try await settings()
         let url = try endpoint(settings.chatService, path)
-        let payload = TeamsOutgoingMessage(content: command.body, imdisplayname: profile.userDisplayName)
+        let payload = try TeamsOutgoingMessage(command, sender: profile.userDisplayName)
         let (data, response) = try await send(url, settings: settings, method: "POST", body: JSONEncoder().encode(payload))
         let receipt = try? JSONDecoder().decode(TeamsMessageReceipt.self, from: data)
         let locationID = response.value(forHTTPHeaderField: "Location").flatMap(URL.init(string:))?.lastPathComponent
@@ -176,7 +216,8 @@ public actor TeamsNativeChatService: ChatService {
             isFromCurrentUser: true,
             body: command.body,
             timestamp: milliseconds.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) } ?? Date(),
-            parentMessageID: destination.threadRootMessageID
+            parentMessageID: destination.threadRootMessageID, senderID: profile.userID,
+            mentions: command.mentions.isEmpty ? nil : command.mentions
         )
     }
 
@@ -189,7 +230,7 @@ public actor TeamsNativeChatService: ChatService {
               command.snapshot == nil || command.snapshot?.key == key else {
             throw ChatServiceError.unavailable("Reaction does not match the current account and message.")
         }
-        let path = try messagesPath(destination.chatID) + "/" + Self.pathSegment(command.messageID.rawValue)
+        let path = try conversationPath(destination.chatID) + "/messages/" + Self.pathSegment(command.messageID.rawValue)
         let settings = try await settings()
         var message: ChatMessage
         if let snapshot = command.snapshot {
@@ -203,7 +244,7 @@ public actor TeamsNativeChatService: ChatService {
         }
         let adding = !message.hasReaction(command.emoji, from: profile.userID)
         let emotion = TeamsEmotionChange(
-            key: Self.emotionKeys[command.emoji] ?? command.emoji,
+            key: reactionKeys[command.emoji] ?? TeamsEmotion.keys[command.emoji] ?? command.emoji,
             value: adding ? Int64(Date().timeIntervalSince1970 * 1000) : nil
         )
         let url = try endpoint(settings.chatService, path + "/properties", query: [("name", "emotions")])
@@ -215,38 +256,36 @@ public actor TeamsNativeChatService: ChatService {
         return message
     }
 
-    private static let emotionKeys = [
-        "👍": "like", "❤️": "heart", "🎉": "1f389_partypopper", "👀": "1f440_eyes",
-        "🚀": "launch", "🙏": "praying", "😂": "laugh", "😮": "surprised",
-        "😢": "sad", "😠": "angry", "👏": "clap", "👎": "dislike",
-    ]
-
     private func userID(_ address: String?) -> UserID? {
-        guard let mri = address?.split(separator: "/").last else { return nil }
-        let id = mri.hasPrefix("8:orgid:") ? String(mri.dropFirst("8:orgid:".count)) : String(mri)
+        guard let part = address?.split(separator: "/").last else { return nil }
+        let mri = part.removingPercentEncoding ?? String(part)
+        let id = mri.hasPrefix("8:orgid:") ? String(mri.dropFirst("8:orgid:".count)) : mri
         guard !id.isEmpty else { return nil }
-        return id.caseInsensitiveCompare(profile.userID.rawValue) == .orderedSame ? profile.userID : UserID(id)
+        if id.caseInsensitiveCompare(profile.userID.rawValue) == .orderedSame { return profile.userID }
+        return UserID(UUID(uuidString: id)?.uuidString.lowercased() ?? id)
     }
 
     private func mapMessage(_ dto: TeamsNativeMessage, in chatID: ChatID) -> ChatMessage? {
-        guard let id = dto.id?.value, let content = dto.content,
-              dto.messageType?.hasPrefix("ThreadActivity/") != true,
-              dto.messageType?.hasPrefix("Event/") != true,
-              dto.messageType?.hasPrefix("Control/") != true else { return nil }
-        let text = dto.messageType == "Text" ? content : GraphChatService.stripHTML(content)
-        guard trimmed(text) != nil else { return nil }
+        guard let id = dto.id?.value, let text = dto.text else { return nil }
         let sender = userID(dto.from)
+        if let sender, let name = trimmed(dto.imDisplayName) { memberNames[sender] = name }
         let parent = trimmed(dto.properties?.parentMessageID?.value) ?? trimmed(dto.rootMessageId?.value)
+        let mentions = dto.properties?.mentions.compactMap { mention -> Mention? in
+            guard let id = userID(mention.mri), let name = trimmed(mention.displayName) ?? memberNames[id] else { return nil }
+            return Mention(userID: id, displayName: name)
+        } ?? []
         var message = ChatMessage(
             key: MessageKey(accountID: profile.id, chatID: chatID, messageID: MessageID(id)),
-            senderName: trimmed(dto.imDisplayName) ?? sender.flatMap { memberNames[$0] } ?? "Unknown",
+            senderName: sender.flatMap { memberNames[$0] } ?? trimmed(dto.imDisplayName) ?? "Unknown",
             isFromCurrentUser: sender == profile.userID,
             body: text,
-            timestamp: Self.messageDate(dto) ?? Date(),
-            parentMessageID: parent == id || parent == "0" ? nil : parent.map(MessageID.init)
+            timestamp: dto.date ?? Date(),
+            parentMessageID: parent == id || parent == "0" ? nil : parent.map(MessageID.init),
+            senderID: sender, mentions: mentions.isEmpty ? nil : mentions
         )
         for emotion in dto.properties?.emotions ?? [] {
-            let emoji = Self.emotionKeys.first { $0.value == emotion.key }?.key ?? emotion.key
+            guard let emoji = emotion.emoji else { continue }
+            reactionKeys[emoji] = emotion.key
             for member in emotion.users {
                 guard let user = userID(member.id) else { continue }
                 let name = user == profile.userID ? profile.userDisplayName : member.displayName ?? memberNames[user] ?? "Unknown"
@@ -264,18 +303,18 @@ public actor TeamsNativeChatService: ChatService {
         }
     }
 
-    private func messagesPath(_ chatID: ChatID, replyingTo root: MessageID? = nil) throws -> String {
+    private func conversationPath(_ chatID: ChatID, replyingTo root: MessageID? = nil) throws -> String {
         var id = chatID.rawValue
         guard !id.hasPrefix("48:") else { throw ChatServiceError.conversationNotFound(chatID) }
         let isChannel = kindsByChat[chatID].map { $0 == .channel }
-            ?? (id.hasSuffix("@thread.tacv2") && !id.contains("meeting_"))
+            ?? ((id.hasSuffix("@thread.tacv2") || id.hasSuffix("@thread.skype")) && !id.contains("meeting_"))
         if isChannel {
             guard configuration.includeChannels else { throw ChatServiceError.conversationNotFound(chatID) }
             if let root { id += ";messageid=\(root.rawValue)" }
         } else if root != nil {
             throw ChatServiceError.sendFailed("Only channel messages support threaded replies.")
         }
-        return try "/v1/users/ME/conversations/\(Self.pathSegment(id))/messages"
+        return try "/v1/users/ME/conversations/\(Self.pathSegment(id))"
     }
 
     private static func pathSegment(_ id: String) throws -> String {
@@ -292,13 +331,6 @@ public actor TeamsNativeChatService: ChatService {
         return next
     }
 
-    public nonisolated func events(
-        accountID: AccountID,
-        sessionGeneration: SessionGeneration
-    ) -> AsyncStream<ChatEvent> {
-        AsyncStream { $0.finish() }
-    }
-
     private func verifyAccount(_ accountID: AccountID) throws {
         try Task.checkCancellation()
         guard accountID == profile.id else {
@@ -308,19 +340,13 @@ public actor TeamsNativeChatService: ChatService {
 
     private func settings() async throws -> Settings {
         if let cachedSettings { return cachedSettings }
-        let accessToken = try await tokenProvider.accessToken(for: profile.id)
-        var request = URLRequest(url: URL(string: "https://teams.microsoft.com/api/authsvc/v1.0/authz")!)
-        request.httpMethod = "POST"
-        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
-        request.setValue(EntraOAuthConfiguration.microsoftTeamsUserAgent, forHTTPHeaderField: "User-Agent")
+        let url = URL(string: "https://teams.microsoft.com/api/authsvc/v1.0/authz")!
+        var request = try await teamsRequest(url, method: "POST")
         request.setValue("maglev", forHTTPHeaderField: "x-ms-client-type")
-        request.setValue("True", forHTTPHeaderField: "x-ms-migration")
-        request.setValue("50/26113008715", forHTTPHeaderField: "x-ms-client-version")
         request.setValue("TokenRefresh", forHTTPHeaderField: "ms-teams-authz-type")
         request.setValue("true", forHTTPHeaderField: "claimschallengecapable")
         request.setValue(UUID().uuidString.lowercased(), forHTTPHeaderField: "x-ms-request-id")
         request.setValue(UUID().uuidString.lowercased(), forHTTPHeaderField: "clientrequestid")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
 
         let (data, response) = try await transport.send(request)
         guard (200..<300).contains(response.statusCode) else {
@@ -335,23 +361,28 @@ public actor TeamsNativeChatService: ChatService {
         return settings
     }
 
-    private func send(
-        _ url: URL, settings: Settings, method: String = "GET", body: Data? = nil
-    ) async throws -> (Data, HTTPURLResponse) {
+    private func teamsRequest(_ url: URL, method: String) async throws -> URLRequest {
         let token = try await tokenProvider.accessToken(for: profile.id)
         try Task.checkCancellation()
         var request = URLRequest(url: url)
         request.httpMethod = method
-        if let body {
-            request.httpBody = body
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        }
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        request.setValue("skypetoken=\(settings.skypeToken)", forHTTPHeaderField: "Authentication")
         request.setValue(EntraOAuthConfiguration.microsoftTeamsUserAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("50/26113008715", forHTTPHeaderField: "x-ms-client-version")
         request.setValue("True", forHTTPHeaderField: "x-ms-migration")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        return request
+    }
+
+    private func send(
+        _ url: URL, settings: Settings, method: String = "GET", body: Data? = nil
+    ) async throws -> (Data, HTTPURLResponse) {
+        var request = try await teamsRequest(url, method: method)
+        request.setValue("skypetoken=\(settings.skypeToken)", forHTTPHeaderField: "Authentication")
+        if let body {
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
         let (data, response) = try await transport.send(request)
         guard (200..<300).contains(response.statusCode) else {
             if response.statusCode == 401 || response.statusCode == 403 {
@@ -382,22 +413,6 @@ public actor TeamsNativeChatService: ChatService {
         return host == "teams.microsoft.com" || host.hasSuffix(".teams.microsoft.com")
             || host == "teams.cloud.microsoft" || host.hasSuffix(".teams.cloud.microsoft")
             || host.hasSuffix(".skype.com")
-    }
-
-    private static func messageDate(_ message: TeamsNativeMessage?) -> Date? {
-        guard let message else { return nil }
-        for value in [message.originalArrivalTime, message.composeTime] {
-            guard let value else { continue }
-            let fractional = ISO8601DateFormatter()
-            fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            if let date = fractional.date(from: value) { return date }
-            let standard = ISO8601DateFormatter()
-            if let date = standard.date(from: value) { return date }
-        }
-        if let milliseconds = message.id.flatMap({ Int64($0.value) }) {
-            return Date(timeIntervalSince1970: TimeInterval(milliseconds) / 1000)
-        }
-        return nil
     }
 
     private func trimmed(_ value: String?) -> String? {
@@ -442,54 +457,49 @@ private struct TeamsConversation: Decodable {
     let properties: TeamsConversationProperties?
     let lastMessage: TeamsNativeMessage?
 
+    var roster: [TeamsMember] { members ?? threadProperties?.members ?? [] }
+    var isMeeting: Bool {
+        id.contains("meeting_") || threadProperties?.productThreadType?.lowercased() == "meeting" ||
+            threadProperties?.threadType?.lowercased() == "meeting"
+    }
+
     var kind: ConversationKind {
         let product = threadProperties?.productThreadType?.lowercased()
         let thread = threadProperties?.threadType?.lowercased()
+        if isMeeting { return .group }
         if product?.contains("channel") == true || product == "teamsteam" || thread == "channel" { return .channel }
         if product == "oneonone" || threadProperties?.uniqueRosterThread == true { return .direct }
-        if product == "meeting" || id.contains("meeting_") { return .group }
         if id.hasSuffix("@unq.gbl.spaces") || id.hasPrefix("8:") { return .direct }
         if product == "chat" || product == "group" || product == "groupchat" || thread == "chat" || thread == "group" { return .group }
-        if threadProperties?.groupId != nil || id.hasSuffix("@thread.tacv2") { return .channel }
-        if id.hasSuffix("@thread.v2") || (members ?? threadProperties?.members ?? []).count > 2 { return .group }
+        if threadProperties?.groupId != nil || id.hasSuffix("@thread.tacv2") || id.hasSuffix("@thread.skype") { return .channel }
+        if id.hasSuffix("@thread.v2") || roster.count > 2 { return .group }
         return type?.lowercased() == "conversation" ? .direct : .group
     }
 }
 
 private struct TeamsMember: Decodable {
     let id: String
-    let friendlyName: String?
-    let displayNameValue: String?
+    let displayName: String?
 
-    var displayName: String? {
-        let value = friendlyName ?? displayNameValue
-        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
-        return trimmed
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case id, mri
-        case friendlyName = "friendlyname"
-        case displayNameValue = "displayName"
-    }
+    enum CodingKeys: String, CodingKey { case id, mri, friendlyname, displayName }
 
     init(from decoder: Decoder) throws {
         if let address = try? decoder.singleValueContainer().decode(String.self) {
             id = address
-            friendlyName = nil
-            displayNameValue = nil
+            displayName = nil
             return
         }
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decodeIfPresent(String.self, forKey: .id)
-            ?? container.decode(String.self, forKey: .mri)
-        friendlyName = try container.decodeIfPresent(String.self, forKey: .friendlyName)
-        displayNameValue = try container.decodeIfPresent(String.self, forKey: .displayNameValue)
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decodeIfPresent(String.self, forKey: .mri) ?? fields.decode(String.self, forKey: .id)
+        displayName = try fields.decodeIfPresent(String.self, forKey: .displayName)
+            ?? fields.decodeIfPresent(String.self, forKey: .friendlyname)
     }
 }
 
 private struct TeamsThreadProperties: Decodable {
     let topic: String?
+    let topicThreadTopic: String?
+    let spaceThreadTopic: String?
     let displayName: String?
     let groupId: String?
     let productThreadType: String?
@@ -498,13 +508,15 @@ private struct TeamsThreadProperties: Decodable {
     let members: [TeamsMember]?
 
     enum CodingKeys: String, CodingKey {
-        case topic, members, displayName, groupId, productThreadType, threadType
+        case topic, topicThreadTopic, spaceThreadTopic, members, displayName, groupId, productThreadType, threadType
         case uniqueRosterThread = "uniquerosterthread"
     }
 
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         topic = try fields.decodeIfPresent(String.self, forKey: .topic)
+        topicThreadTopic = try fields.decodeIfPresent(String.self, forKey: .topicThreadTopic)
+        spaceThreadTopic = try fields.decodeIfPresent(String.self, forKey: .spaceThreadTopic)
         displayName = try fields.decodeIfPresent(String.self, forKey: .displayName)
         groupId = try fields.decodeIfPresent(String.self, forKey: .groupId)
         productThreadType = try fields.decodeIfPresent(String.self, forKey: .productThreadType)
@@ -548,6 +560,26 @@ private struct TeamsNativeMessage: Decodable {
     let originalArrivalTime: String?
     let properties: TeamsMessageProperties?
 
+    var isSystem: Bool {
+        guard let messageType else { return false }
+        return messageType.hasPrefix("ThreadActivity/") || messageType.hasPrefix("Event/") || messageType.hasPrefix("Control/")
+    }
+
+    var text: String? {
+        guard !isSystem, let content else { return nil }
+        let value = messageType == "Text" ? content : GraphChatService.stripHTML(content, chat: true)
+        return value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : value
+    }
+
+    var date: Date? {
+        for value in [originalArrivalTime, composeTime].compactMap({ $0 }) {
+            if let date = try? Date(value, strategy: .iso8601.time(includingFractionalSeconds: true)) { return date }
+            if let date = try? Date(value, strategy: .iso8601) { return date }
+        }
+        guard let id, let ms = Int64(id.value) else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
+    }
+
     enum CodingKeys: String, CodingKey {
         case id, from, content, properties, rootMessageId
         case imDisplayName = "imdisplayname"
@@ -560,27 +592,65 @@ private struct TeamsNativeMessage: Decodable {
 private struct TeamsMessageProperties: Decodable {
     let parentMessageID: TeamsMessageIdentifier?
     let emotions: [TeamsEmotion]
+    let mentions: [TeamsMention]
 
     enum CodingKeys: String, CodingKey {
         case parentMessageID = "parentMessageId"
-        case emotions
+        case emotions, mentions
     }
 
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         parentMessageID = try fields.decodeIfPresent(TeamsMessageIdentifier.self, forKey: .parentMessageID)
-        // Some chats return a JSON string nested inside the properties object.
-        if let json = try? fields.decode(String.self, forKey: .emotions) {
-            emotions = (try? JSONDecoder().decode([TeamsEmotion].self, from: Data(json.utf8))) ?? []
-        } else {
-            emotions = (try? fields.decode([TeamsEmotion].self, forKey: .emotions)) ?? []
+        // Both properties may arrive as embedded JSON strings.
+        func list<T: Decodable>(_ key: CodingKeys) -> [T] {
+            if let json = try? fields.decode(String.self, forKey: key) {
+                return (try? JSONDecoder().decode([T].self, from: Data(json.utf8))) ?? []
+            }
+            return (try? fields.decode([T].self, forKey: key)) ?? []
         }
+        emotions = list(.emotions)
+        mentions = list(.mentions)
     }
+}
+
+private struct TeamsMention: Decodable {
+    let mri: String?
+    let displayName: String?
 }
 
 private struct TeamsEmotion: Decodable {
     let key: String
     let users: [TeamsMember]
+
+    static let keys = [
+        "👍": "like", "❤️": "heart", "🎉": "1f389_partypopper", "👀": "1f440_eyes",
+        "🚀": "launch", "🙏": "praying", "😂": "laugh", "😮": "surprised",
+        "😢": "sad", "😠": "angry", "👏": "clap", "👎": "dislike",
+        "🍀": "goodluck", "🤒": "ill", "😭": "cry", "🙌": "handsinair",
+        "🤞": "crossedfingers", "✋": "highfive", "👋": "hi", "🤝": "handshake",
+        "🙂": "smile", "😁": "grin", "😉": "wink", "🤔": "thinking",
+        "😊": "blush", "🤗": "hug", "🤦": "facepalm", "😎": "cool",
+    ]
+
+    var emoji: String? {
+        if key.count == 1, key.unicodeScalars.first?.properties.isEmoji == true { return key }
+        let parts = key.components(separatedBy: "-tone")
+        let name = parts[0]
+        var symbol: String
+        if let named = Self.keys.first(where: { $0.value == name }) {
+            symbol = named.key
+        } else if let separator = name.firstIndex(of: "_"),
+                  let code = UInt32(name[..<separator], radix: 16),
+                  let scalar = Unicode.Scalar(code), scalar.properties.isEmoji {
+            symbol = String(scalar)
+        } else {
+            return nil
+        }
+        if parts.count == 2, let tone = UInt32(parts[1]), (1...5).contains(tone),
+           let scalar = Unicode.Scalar(0x1F3FA + tone) { symbol.unicodeScalars.append(scalar) }
+        return symbol
+    }
 
     enum CodingKeys: String, CodingKey { case key, users }
 
@@ -610,11 +680,33 @@ private struct TeamsMessageIdentifier: Decodable {
 
 private struct TeamsOutgoingMessage: Encodable {
     let content: String
-    let messagetype = "Text"
+    let messagetype: String
     let contenttype = "text"
     let imdisplayname: String
-    // The native chat service requires a decimal string.
     let clientmessageid = String(Int64.random(in: 1...Int64.max))
+    let properties: [String: String]?
+
+    init(_ command: SendReplyCommand, sender: String) throws {
+        imdisplayname = sender
+        let mentions = command.mentions
+        if mentions.isEmpty {
+            content = command.body
+            messagetype = "Text"
+            properties = nil
+        } else {
+            messagetype = "RichText/Html"
+            content = mentions.htmlBody(command.body, native: true)
+            let entries: [[String: Any]] = mentions.enumerated().map { index, mention in
+                let id = mention.userID.rawValue
+                return [
+                    "@type": "http://schema.skype.com/Mention", "itemid": index, "mentionType": "person",
+                    "mri": id.hasPrefix("8:") ? id : "8:orgid:" + id, "displayName": mention.displayName
+                ]
+            }
+            let json = try JSONSerialization.data(withJSONObject: entries)
+            properties = ["mentions": String(decoding: json, as: UTF8.self)]
+        }
+    }
 }
 
 private struct TeamsMessageReceipt: Decodable {

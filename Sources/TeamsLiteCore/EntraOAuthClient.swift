@@ -53,29 +53,13 @@ public struct EntraOAuthConfiguration: Equatable, Sendable {
     public let graphBaseURL: URL
 
     public static let defaultTenantID = "organizations"
-    // Public desktop application identity shipped in Microsoft Teams for macOS.
-    // This is not a credential and must never be accompanied by a client secret.
     public static let microsoftTeamsClientID = "1fec8e78-bce4-4aaf-ab1b-5451cc387264"
     public static let microsoftTeamsRedirectURI = URL(string: "https://login.microsoftonline.com/common/oauth2/nativeclient")!
     public static let teamsLiteRedirectURI = URL(string: "teamslite://auth/callback")!
     public static let defaultRedirectURI = microsoftTeamsRedirectURI
     public static let defaultGraphBaseURL = URL(string: "https://graph.microsoft.com/v1.0")!
     public static let microsoftTeamsUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0 Teams/26304.1206.5384.1209/50"
-    public static let microsoftTeamsScopes = teamsScopes(
-        allowSend: false,
-        includeCalendar: false,
-        includeMail: false
-    )
-
-    public static func teamsScopes(
-        allowSend: Bool,
-        includeCalendar: Bool,
-        includeMail: Bool
-    ) -> [String] {
-        // Teams desktop is preauthorized for its native chat resource, not Graph Chat.Read.
-        // Each resource needs its own token request; never mix Graph scopes with .default.
-        ["offline_access", "https://api.spaces.skype.com/.default"]
-    }
+    public static let microsoftTeamsScopes = ["offline_access", "https://api.spaces.skype.com/.default"]
 
     public init(
         clientID: String = EntraOAuthConfiguration.microsoftTeamsClientID,
@@ -101,7 +85,7 @@ public struct EntraOAuthConfiguration: Equatable, Sendable {
         includeMail: Bool? = nil,
         includeChannels: Bool? = nil
     ) -> GraphClientConfiguration {
-        return GraphClientConfiguration(
+        GraphClientConfiguration(
             clientID: clientID,
             tenantID: profile.tenantID.rawValue,
             scopes: scopes,
@@ -139,13 +123,13 @@ public struct EntraOAuthConfiguration: Equatable, Sendable {
         includeMail: Bool = false,
         includeChannels: Bool = false
     ) -> [String] {
-        var result = ["offline_access", "User.Read", "Chat.Read"]
+        var result = ["offline_access", "User.Read", "User.ReadBasic.All", "Chat.Read"]
         if allowSend {
             result.append("ChatMessage.Send")
         }
         if includeChannels {
             result += ["Team.ReadBasic.All", "Channel.ReadBasic.All", "ChannelMessage.Read.All"]
-            if allowSend { result.append("ChannelMessage.Send") }
+            if allowSend { result += ["ChannelMessage.Send", "ChannelMember.Read.All"] }
         }
         if includeCalendar {
             result.append(allowSend ? "Calendars.ReadWrite" : "Calendars.Read")
@@ -394,9 +378,7 @@ public struct EntraOAuthClient: Sendable {
 
         let user = try await fetchVerifiedUserProfile(accessToken: accessToken, graphBaseURL: configuration.graphBaseURL)
 
-        // A guest's home domain can differ from the organization selected at sign-in.
-        // The access token's tenant claim is authoritative and avoids an extra
-        // /organization request during sign-in (Graph tokens always carry `tid`).
+        // A guest’s home domain may differ from the tenant in the token.
         let tokenTenantID = Self.tenantID(fromAccessToken: accessToken)
         let organizations: GraphListResponse<GraphOrganization>?
         if tokenTenantID == nil {
@@ -525,8 +507,6 @@ public struct EntraOAuthClient: Sendable {
         return Data(base64Encoded: payload)
     }
 
-    // MARK: - Private
-
     private func fetchProfileData<T: Decodable>(
         from url: URL,
         fields: String,
@@ -579,7 +559,6 @@ public struct EntraOAuthClient: Sendable {
         }
     }
 
-    // Observed in Microsoft Teams 26304.1206.5384.1209 / OneAuth 11.2.3.
     private static let msalSKU = "MSAL.xplat.macOS"
     private static let msalVersion = "0.20.6"
     private static let oneAuthVersion = "11.2.3"

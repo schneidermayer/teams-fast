@@ -119,6 +119,12 @@ struct WorkAccountFeaturesTests {
                     json = #"{"error":{"code":"AccessDenied"}}"#
                 } else {
                     switch url.path {
+                    case "/v1.0/users":
+                        #expect(url.query?.removingPercentEncoding?.contains("id in ('00000000-0000-0000-0000-000000000001')") == true)
+                        json = #"{"value":[{"id":"00000000-0000-0000-0000-000000000001","displayName":"Lin","userPrincipalName":"lin@example.com"}]}"#
+                    case "/v1.0/users/00000000-0000-0000-0000-000000000001/photos/64x64/$value":
+                        #expect(request.value(forHTTPHeaderField: "Accept") == "image/*")
+                        json = "photo"
                     case "/v1.0/me/joinedTeams":
                         json = #"{"value":[{"id":"t","displayName":"Team"}]}"#
                     case "/v1.0/teams/t/channels":
@@ -144,7 +150,7 @@ struct WorkAccountFeaturesTests {
                 #expect(auth == "Bearer primary" && skype == "skypetoken=chat")
                 switch (request.httpMethod, url.path) {
                 case ("GET", "/v1/users/ME/conversations"):
-                    json = #"{"conversations":[{"id":"19:group@thread.v2","threadProperties":{"topic":"Group"}},{"id":"19:existing@thread.tacv2"}]}"#
+                    json = #"{"conversations":[{"id":"19:group@thread.v2","threadProperties":{"topic":"Group"}},{"id":"19:existing@thread.tacv2"},{"id":"19:me_00000000-0000-0000-0000-000000000001@unq.gbl.spaces"}]}"#
                 case ("GET", "/v1/users/ME/conversations/19:group@thread.v2/messages"):
                     json = #"{"messages":[{"id":"123","content":"Hi","from":"8:orgid:peer"}]}"#
                 case ("POST", "/v1/users/ME/conversations/19:group@thread.v2/messages"):
@@ -163,12 +169,24 @@ struct WorkAccountFeaturesTests {
         let coordinator = AppCoordinator(credentialStore: store, accountRegistry: registry)
         let accounts = coordinator.restorePersistedAccounts(transport: transport, oauthClient: EntraOAuthClient(transport: transport))
         let workspace = try #require(accounts.first)
+        #expect(await workspace.profilePhoto(for: profile.userID) == nil)
         #expect(transport.recordedRequests().isEmpty)
         #expect(workspace.needsChannelRefresh)
         await workspace.refresh()
+        #expect(!transport.recordedRequests().contains { $0.url?.path.contains("joinedTeams") == true })
+        await workspace.loadChannels()
         #expect(!workspace.needsChannelRefresh)
         #expect(workspace.conversation(for: ChatID("19:existing@thread.tacv2"))?.subtitle == "Team")
-        #expect(workspace.conversations.map(\.kind) == [.group, .channel, .channel])
+        #expect(workspace.conversations.map(\.kind) == [.group, .channel, .direct, .channel])
+        let direct = try #require(workspace.conversations.first { $0.kind == .direct })
+        #expect(direct.title == "Lin")
+        #expect(try await workspace.callRecipients(for: direct.chatID) == ["lin@example.com"])
+        let userID = try #require(direct.peerID)
+        for _ in 0..<2 { #expect(await workspace.profilePhoto(for: userID) == Data("photo".utf8)) }
+        #expect(transport.recordedRequests().filter { $0.url?.lastPathComponent == "$value" }.count == 1)
+        #expect(workspace.calendarEvents.isEmpty && workspace.mailFolders.isEmpty)
+        await workspace.loadCalendar()
+        await workspace.loadMail()
         #expect(workspace.calendarEvents.first?.subject == "Call")
         #expect(workspace.selectedMailMessage?.subject == "Hello")
         #expect(workspace.channelErrorMessage == nil)
@@ -182,8 +200,12 @@ struct WorkAccountFeaturesTests {
         #expect(workspace.messages(for: group).first?.hasReaction("👍", from: profile.userID) == true)
         denied.withLock { $0 = true }
         await workspace.refresh()
+        #expect(transport.recordedRequests().filter { $0.url?.path.contains("joinedTeams") == true }.count == 1)
+        await workspace.loadChannels()
         #expect(workspace.connectionState.isConnected)
         #expect(workspace.canSend(in: group))
+        await workspace.loadCalendar()
+        await workspace.loadMail()
         #expect(workspace.mailErrorMessage != nil && workspace.calendarErrorMessage != nil && workspace.channelErrorMessage != nil)
         #expect(workspace.conversation(for: channel.chatID) != nil)
         #expect(workspace.messages(for: group).first?.reactions.isEmpty == true)
@@ -192,5 +214,18 @@ struct WorkAccountFeaturesTests {
         #expect(saved.accessToken == "primary")
         #expect(saved.refreshToken == "rotated")
         #expect(saved.scopes == config.scopes)
+    }
+
+    @Test("Teams call links keep addresses intact and reject extra recipients")
+    func callURL() throws {
+        let tenant = TenantID("11111111-1111-1111-1111-111111111111")
+        let link = try #require(TeamsCall.link(to: [" a+b@example.com ", "c@example.com"], video: true, tenant: tenant))
+        let query = try #require(URLComponents(url: link, resolvingAgainstBaseURL: false)?.queryItems)
+        #expect(link.host == "teams.microsoft.com" && link.path == "/l/call/0/0")
+        #expect(link.absoluteString.contains("a%2Bb"))
+        #expect(query.map(\.value) == ["a+b@example.com,c@example.com", "true", tenant.rawValue])
+        for invalid in ["name", "a@example.com,other", "a@example.com;other", "a b@example.com"] {
+            #expect(TeamsCall.link(to: [invalid], video: false, tenant: tenant) == nil)
+        }
     }
 }

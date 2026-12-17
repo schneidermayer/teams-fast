@@ -52,7 +52,6 @@ enum AppIcon {
         let cornerRadius = cardRect.width * 0.225
         let cardPath = CGPath(roundedRect: cardRect, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
 
-        // Outer macOS dock shadow
         if paddedForDock {
             ctx.saveGState()
             ctx.setShadow(
@@ -66,12 +65,10 @@ enum AppIcon {
             ctx.restoreGState()
         }
 
-        // Clip interior to squircle
         ctx.saveGState()
         ctx.addPath(cardPath)
         ctx.clip()
 
-        // Diagonal Teams indigo -> blurple gradient background
         let bgColors = [
             CGColor(red: 0.23, green: 0.24, blue: 0.56, alpha: 1), // #3B3D8F
             CGColor(red: 0.36, green: 0.38, blue: 0.78, alpha: 1), // #5B61C7
@@ -86,7 +83,6 @@ enum AppIcon {
             )
         }
 
-        // Subtle top-left glass sheen
         let sheenColors = [
             CGColor(red: 1, green: 1, blue: 1, alpha: 0.16),
             CGColor(red: 1, green: 1, blue: 1, alpha: 0.0),
@@ -104,7 +100,6 @@ enum AppIcon {
         let ox = cardRect.minX
         let oy = cardRect.minY
 
-        // Back-right smaller teammate figure (pale periwinkle)
         drawTeammate(
             in: ctx,
             headCenter: CGPoint(x: ox + u * 0.78, y: oy + u * 0.68),
@@ -114,7 +109,6 @@ enum AppIcon {
             fill: CGColor(red: 0.68, green: 0.71, blue: 0.98, alpha: 0.85)
         )
 
-        // Foreground-right main teammate figure (vibrant lavender-indigo)
         drawTeammate(
             in: ctx,
             headCenter: CGPoint(x: ox + u * 0.60, y: oy + u * 0.71),
@@ -124,7 +118,6 @@ enum AppIcon {
             fill: CGColor(red: 0.51, green: 0.55, blue: 0.94, alpha: 1)
         )
 
-        // Front-left elevated rounded tile holding the geometric "T"
         let tileRect = CGRect(x: ox + u * 0.115, y: oy + u * 0.245, width: u * 0.47, height: u * 0.47)
         let tileRadius = tileRect.width * 0.22
         let tilePath = CGPath(roundedRect: tileRect, cornerWidth: tileRadius, cornerHeight: tileRadius, transform: nil)
@@ -157,13 +150,11 @@ enum AppIcon {
         }
         ctx.restoreGState()
 
-        // Crisp subtle highlight border on the front tile
         ctx.addPath(tilePath)
         ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.22))
         ctx.setLineWidth(max(1, u * 0.008))
         ctx.strokePath()
 
-        // Bold geometric white "T" centered inside the tile
         let tW = tileRect.width * 0.56
         let tH = tileRect.height * 0.58
         let barThick = tileRect.width * 0.145

@@ -96,6 +96,13 @@ public actor DemoChatService: ChatService {
         )
     }
 
+    public func mentionCandidates(for destination: Destination) throws -> [Mention] {
+        guard destination.accountID == profile.id, let chat = conversations[destination.chatID] else { return [] }
+        return chat.participants.filter { $0 != profile.userDisplayName }.map {
+            Mention(userID: UserID("demo-" + $0), displayName: $0)
+        }
+    }
+
     public func sendReply(_ command: SendReplyCommand) async throws -> ChatMessage {
         await sendGate.pauseIfArmed()
         try checkAvailability()
@@ -116,7 +123,8 @@ public actor DemoChatService: ChatService {
             isFromCurrentUser: true,
             body: command.body,
             timestamp: now,
-            parentMessageID: command.destination.threadRootMessageID
+            parentMessageID: command.destination.threadRootMessageID,
+            senderID: profile.userID, mentions: command.mentions
         )
         messagesByChat[command.destination.chatID, default: []].append(message)
         conversation.lastActivityAt = now
@@ -175,7 +183,7 @@ public actor DemoChatService: ChatService {
         sessionGeneration: SessionGeneration,
         eventID: CalendarEventID,
         response: CalendarResponseStatus
-    ) async throws -> CalendarEvent {
+    ) async throws {
         try checkAvailability()
         if let reason = failNextCalendarReason {
             failNextCalendarReason = nil
@@ -185,7 +193,6 @@ public actor DemoChatService: ChatService {
             throw ChatServiceError.eventNotFound(eventID)
         }
         calendarEvents[index].responseStatus = response
-        return calendarEvents[index]
     }
 
     public func createCalendarEvent(_ request: CreateCalendarEventRequest) async throws -> CalendarEvent {
@@ -204,7 +211,7 @@ public actor DemoChatService: ChatService {
             key: CalendarEventKey(accountID: profile.id, eventID: id),
             subject: request.subject,
             start: request.start,
-            end: max(request.end, request.start.addingTimeInterval(15 * 60)),
+            end: request.end,
             isAllDay: request.isAllDay,
             location: request.location?.isEmpty == false ? request.location : (request.isOnlineMeeting ? "Microsoft Teams Meeting" : nil),
             organizerName: profile.userDisplayName,
@@ -254,15 +261,11 @@ public actor DemoChatService: ChatService {
         accountID: AccountID,
         sessionGeneration: SessionGeneration,
         folderID: MailFolderID,
-        limit: Int
-    ) async throws -> [MailMessage] {
+        nextPage: URL?
+    ) async throws -> MailPage {
         try checkAvailability()
-        return Array(
-            mailMessages
-                .filter { $0.folderID == folderID }
-                .sorted { ($0.receivedAt, $0.messageID.rawValue) > ($1.receivedAt, $1.messageID.rawValue) }
-                .prefix(limit)
-        )
+        let messages = mailMessages.filter { $0.folderID == folderID }.sorted { $0.receivedAt > $1.receivedAt }
+        return MailPage(messages: messages)
     }
 
     public func setMailRead(
@@ -484,8 +487,6 @@ public actor DemoChatService: ChatService {
             sessionGeneration: sessionGeneration
         )
     }
-
-    // MARK: - Private
 
     private func checkAvailability() throws {
         try Task.checkCancellation()

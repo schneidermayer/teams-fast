@@ -13,200 +13,134 @@ public extension AccountWorkspace {
     }
 
     var filteredMailMessages: [MailMessage] {
-        let base = mailByFolder[selectedMailFolderID] ?? []
-        let trimmedQuery = mailSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        return base.filter { msg in
-            switch mailFilter {
-            case .all: break
-            case .unread: guard !msg.isRead else { return false }
-            case .flagged: guard msg.isFlagged else { return false }
-            }
-            guard !trimmedQuery.isEmpty else { return true }
-            return msg.subject.localizedCaseInsensitiveContains(trimmedQuery) ||
-                msg.from.displayText.localizedCaseInsensitiveContains(trimmedQuery) ||
-                msg.from.address.localizedCaseInsensitiveContains(trimmedQuery) ||
-                msg.bodyText.localizedCaseInsensitiveContains(trimmedQuery)
+        let query = mailSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        return mailMessages(in: selectedMailFolderID).filter { message in
+            if mailFilter == .unread && message.isRead { return false }
+            if mailFilter == .flagged && !message.isFlagged { return false }
+            return query.isEmpty || message.matches(query)
         }
     }
 
     var selectedMailMessage: MailMessage? {
-        guard let selectedMailID else { return nil }
-        if let hit = mailByFolder[selectedMailFolderID]?.first(where: { $0.messageID == selectedMailID }) {
-            return hit
-        }
-        for list in mailByFolder.values {
-            if let hit = list.first(where: { $0.messageID == selectedMailID }) {
-                return hit
-            }
-        }
-        return nil
+        mailByFolder[selectedMailFolderID]?.first { $0.messageID == selectedMailID }
     }
 
     func mailMessages(in folderID: MailFolderID) -> [MailMessage] {
         mailByFolder[folderID] ?? []
     }
 
+    var hasOlderMail: Bool { mailNextPage[selectedMailFolderID] != nil }
+    var isLoadingMailFolder: Bool { loadingFolders.contains(selectedMailFolderID) }
+
     func loadMail() async {
-        guard !isSignedOut, supportsMail else { return }
-        let targetGeneration = sessionGeneration
+        guard !isSignedOut, supportsMail, !isLoadingMail else { return }
+        let generation = sessionGeneration
         isLoadingMail = true
         defer { isLoadingMail = false }
 
         do {
-            let folders = try await service.listMailFolders(
-                accountID: accountID,
-                sessionGeneration: targetGeneration
-            )
-            guard !Task.isCancelled, !isSignedOut, sessionGeneration == targetGeneration else { return }
+            let folders = try await service.listMailFolders(accountID: accountID, sessionGeneration: generation)
+            guard !Task.isCancelled, !isSignedOut, sessionGeneration == generation else { return }
             mailFolders = folders.filter { $0.accountID == accountID }
-
-            let initialFolder = mailFolders.first(where: { $0.id == selectedMailFolderID })?.id
-                ?? mailFolders.first(where: { $0.kind == .inbox })?.id
-                ?? mailFolders.first?.id
-                ?? .inbox
-            selectedMailFolderID = initialFolder
-
-            // Load Inbox and any cached/standard folders for fast local search in demo, or selected folder on Graph.
-            let foldersToLoad = isDemoService ? mailFolders.map(\.id) : [initialFolder]
-            for folderID in foldersToLoad {
-                let messages = try await service.listMailMessages(
-                    accountID: accountID,
-                    sessionGeneration: targetGeneration,
-                    folderID: folderID,
-                    limit: 50
-                )
-                guard !Task.isCancelled, !isSignedOut, sessionGeneration == targetGeneration else { return }
-                mailByFolder[folderID] = messages.filter { $0.key.accountID == accountID }
+            if selectedMailFolder == nil {
+                selectedMailFolderID = mailFolders.first(where: { $0.kind == .inbox })?.id ?? mailFolders.first?.id ?? .inbox
             }
-
-            mailLoaded = true
-            mailErrorMessage = nil
-            if selectedMailMessage == nil {
-                selectedMailID = mailByFolder[selectedMailFolderID]?.first?.messageID
+            for id in isDemoService ? mailFolders.map(\.id) : [selectedMailFolderID] {
+                await loadMailPage(in: id)
             }
-            persistCacheIfConfigured()
         } catch {
-            handleMailError(error, generation: targetGeneration)
+            handleMailError(error, generation: generation)
         }
     }
 
     func selectMailFolder(_ folderID: MailFolderID) {
-        guard !isSignedOut else { return }
+        guard !isSignedOut, mailFolders.contains(where: { $0.id == folderID }) else { return }
         selectedMailFolderID = folderID
         selectedMailID = mailByFolder[folderID]?.first?.messageID
-
         if mailByFolder[folderID] == nil, supportsMail {
-            let targetGeneration = sessionGeneration
-            let taskID = UUID()
-            activeTasks[taskID] = Task { [weak self] in
-                guard let self else { return false }
-                defer { self.activeTasks[taskID] = nil }
-                do {
-                    let messages = try await self.service.listMailMessages(
-                        accountID: self.accountID,
-                        sessionGeneration: targetGeneration,
-                        folderID: folderID,
-                        limit: 50
-                    )
-                    guard !self.isSignedOut, self.sessionGeneration == targetGeneration else { return false }
-                    self.mailByFolder[folderID] = messages.filter { $0.key.accountID == self.accountID }
-                    if self.selectedMailFolderID == folderID, self.selectedMailID == nil {
-                        self.selectedMailID = self.mailByFolder[folderID]?.first?.messageID
-                    }
-                    self.mailErrorMessage = nil
-                    self.persistCacheIfConfigured()
-                    return true
-                } catch {
-                    self.handleMailError(error, generation: targetGeneration)
-                    return false
-                }
+            Task { await loadMailPage(in: folderID) }
+        }
+    }
+
+    func loadOlderMail() async {
+        guard let next = mailNextPage[selectedMailFolderID] else { return }
+        await loadMailPage(in: selectedMailFolderID, next: next)
+    }
+
+    private func loadMailPage(in folder: MailFolderID, next: URL? = nil) async {
+        guard !isSignedOut, loadingFolders.insert(folder).inserted else { return }
+        defer { loadingFolders.remove(folder) }
+        let generation = sessionGeneration
+        do {
+            let page = try await service.listMailMessages(
+                accountID: accountID, sessionGeneration: generation, folderID: folder, nextPage: next
+            )
+            guard !Task.isCancelled, !isSignedOut, sessionGeneration == generation else { return }
+            var messages = next == nil ? [] : mailMessages(in: folder)
+            var seen = Set(messages.map(\.messageID))
+            messages += page.messages.filter { $0.key.accountID == accountID && seen.insert($0.messageID).inserted }
+            mailByFolder[folder] = messages
+            mailNextPage[folder] = page.nextPage
+            if folder == selectedMailFolderID {
+                if selectedMailMessage == nil { selectedMailID = messages.first?.messageID }
+                mailErrorMessage = nil
+                mailLoaded = true
             }
+            persistCacheIfConfigured()
+        } catch {
+            if folder == selectedMailFolderID { handleMailError(error, generation: generation) }
         }
     }
 
     func selectMail(_ messageID: MailMessageID) {
         guard !isSignedOut else { return }
         selectedMailID = messageID
-        if let msg = selectedMailMessage, !msg.isRead, canEditMail {
-            setMailRead(messageID, isRead: true)
-        }
+        if selectedMailMessage?.isRead == false { setMailRead(messageID, isRead: true) }
     }
 
     @discardableResult
     func setMailRead(_ messageID: MailMessageID, isRead: Bool) -> Task<Bool, Never>? {
-        guard !isSignedOut, canEditMail, let (folderID, index) = locateMail(messageID) else { return nil }
-        let targetGeneration = sessionGeneration
-        let previous = mailByFolder[folderID]?[index].isRead ?? isRead
-        mailByFolder[folderID]?[index].isRead = isRead
-        let unreadDelta = previous == isRead ? 0 : (isRead ? -1 : 1)
-        adjustMailCounts(in: folderID, unread: unreadDelta)
-
-        let taskID = UUID()
-        let task = Task<Bool, Never> { [weak self] in
-            guard let self else { return false }
-            defer { self.activeTasks[taskID] = nil }
-            do {
-                let updated = try await self.service.setMailRead(
-                    accountID: self.accountID,
-                    sessionGeneration: targetGeneration,
-                    messageID: messageID,
-                    isRead: isRead
-                )
-                guard !self.isSignedOut, self.sessionGeneration == targetGeneration else { return false }
-                guard updated.key.accountID == self.accountID, updated.messageID == messageID else { return false }
-                self.mailErrorMessage = nil
-                self.persistCacheIfConfigured()
-                return true
-            } catch is CancellationError {
-                return false
-            } catch {
-                guard !self.isSignedOut, self.sessionGeneration == targetGeneration else { return false }
-                if let (f, idx) = self.locateMail(messageID) {
-                    self.mailByFolder[f]?[idx].isRead = previous
-                    self.adjustMailCounts(in: f, unread: -unreadDelta)
-                }
-                self.handleMailError(error, generation: targetGeneration)
-                return false
-            }
-        }
-        activeTasks[taskID] = task
-        return task
+        updateMail(messageID, field: \.isRead, to: isRead)
     }
 
     @discardableResult
     func toggleMailFlag(_ messageID: MailMessageID) -> Task<Bool, Never>? {
-        guard !isSignedOut, canEditMail, let (folderID, index) = locateMail(messageID),
-              let current = mailByFolder[folderID]?[index]
-        else { return nil }
+        guard let (folder, index) = locateMail(messageID), let message = mailByFolder[folder]?[index] else { return nil }
+        return updateMail(messageID, field: \.isFlagged, to: !message.isFlagged)
+    }
 
-        let targetGeneration = sessionGeneration
-        let nextFlag = !current.isFlagged
-        mailByFolder[folderID]?[index].isFlagged = nextFlag
+    private func updateMail(
+        _ id: MailMessageID, field: WritableKeyPath<MailMessage, Bool>, to value: Bool
+    ) -> Task<Bool, Never>? {
+        guard !isSignedOut, canEditMail, let (folder, index) = locateMail(id),
+              mailByFolder[folder]?[index][keyPath: field] != value else { return nil }
 
+        let generation = sessionGeneration
         let taskID = UUID()
-        let task = Task<Bool, Never> { [weak self] in
-            guard let self else { return false }
-            defer { self.activeTasks[taskID] = nil }
+        let task = Task<Bool, Never> {
+            defer { activeTasks[taskID] = nil }
             do {
-                let updated = try await self.service.setMailFlagged(
-                    accountID: self.accountID,
-                    sessionGeneration: targetGeneration,
-                    messageID: messageID,
-                    isFlagged: nextFlag
-                )
-                guard !self.isSignedOut, self.sessionGeneration == targetGeneration else { return false }
-                guard updated.key.accountID == self.accountID, updated.messageID == messageID else { return false }
-                self.mailErrorMessage = nil
-                self.persistCacheIfConfigured()
-                return true
-            } catch is CancellationError {
-                return false
-            } catch {
-                guard !self.isSignedOut, self.sessionGeneration == targetGeneration else { return false }
-                if let (f, idx) = self.locateMail(messageID) {
-                    self.mailByFolder[f]?[idx].isFlagged = !nextFlag
+                let updated: MailMessage
+                if field == \.isRead {
+                    updated = try await service.setMailRead(
+                        accountID: accountID, sessionGeneration: generation, messageID: id, isRead: value
+                    )
+                } else {
+                    updated = try await service.setMailFlagged(
+                        accountID: accountID, sessionGeneration: generation, messageID: id, isFlagged: value
+                    )
                 }
-                self.handleMailError(error, generation: targetGeneration)
+                guard !isSignedOut, sessionGeneration == generation, updated.key.accountID == accountID,
+                      updated.messageID == id, let (folder, index) = locateMail(id) else { return false }
+                if field == \.isRead, mailByFolder[folder]?[index].isRead != value {
+                    adjustMailCounts(in: folder, unread: value ? -1 : 1)
+                }
+                mailByFolder[folder]?[index][keyPath: field] = value
+                mailErrorMessage = nil
+                persistCacheIfConfigured()
+                return true
+            } catch {
+                handleMailError(error, generation: generation)
                 return false
             }
         }
@@ -232,8 +166,6 @@ public extension AccountWorkspace {
             )
             guard !isSignedOut, sessionGeneration == targetGeneration, moved.key.accountID == accountID else { return false }
             mailByFolder[sourceFolderID]?.removeAll { $0.messageID == messageID }
-            // A move can return a new ID and resolve a well-known folder alias to an opaque ID.
-            // Leave uncached folders unloaded so their first selection still fetches the other items.
             let destination = moved.folderID
             mailByFolder[destination]?.removeAll { $0.messageID == moved.messageID }
             mailByFolder[destination]?.insert(moved, at: 0)
@@ -269,9 +201,7 @@ public extension AccountWorkspace {
                 messageID: messageID
             )
             guard !isSignedOut, sessionGeneration == targetGeneration else { return false }
-            for folderID in mailByFolder.keys {
-                mailByFolder[folderID]?.removeAll { $0.messageID == messageID }
-            }
+            mailByFolder[folder]?.removeAll { $0.messageID == messageID }
             if selectedMailID == messageID {
                 selectedMailID = mailByFolder[selectedMailFolderID]?.first?.messageID
             }
@@ -308,6 +238,7 @@ public extension AccountWorkspace {
             } else {
                 // Graph accepts mail asynchronously and returns no message ID. Only expose real Sent Items.
                 mailByFolder[sentFolderID] = nil
+                mailNextPage[sentFolderID] = nil
                 if selectedMailFolderID == sentFolderID { selectMailFolder(sentFolderID) }
             }
             adjustMailCounts(in: sentFolderID, total: 1)
@@ -327,12 +258,7 @@ public extension AccountWorkspace {
 
         var results: [MailSearchResult] = []
         for (folderID, messages) in mailByFolder {
-            for msg in messages {
-                guard msg.subject.localizedCaseInsensitiveContains(trimmed) ||
-                      msg.from.displayText.localizedCaseInsensitiveContains(trimmed) ||
-                      msg.from.address.localizedCaseInsensitiveContains(trimmed) ||
-                      msg.bodyText.localizedCaseInsensitiveContains(trimmed)
-                else { continue }
+            for msg in messages where msg.matches(trimmed) {
                 results.append(MailSearchResult(
                     id: msg.key,
                     accountID: accountID,
@@ -350,8 +276,6 @@ public extension AccountWorkspace {
         results.sort(by: MailSearchResult.newestFirst)
         return Array(results.prefix(limit))
     }
-
-    // MARK: - Internal Helpers
 
     private func handleMailError(_ error: Error, generation: SessionGeneration) {
         guard !Task.isCancelled, !(error is CancellationError), !isSignedOut, generation == sessionGeneration else { return }

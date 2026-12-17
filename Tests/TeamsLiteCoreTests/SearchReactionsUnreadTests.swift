@@ -31,11 +31,41 @@ struct SearchReactionsUnreadTests {
         #expect(replyMatch.destination.threadRootMessageID == MessageID("m1"))
         #expect(replyMatch.destination.targetMessageID == MessageID("m1-r1"))
 
-        let opened = coordinator.openDestination(replyMatch.destination)
-        #expect(opened)
+        let chat = replyMatch.destination.chatID
+        cedar.setDraftText("Unsent reply", for: chat)
+        cedar.setReplyingTo(MessageID("m2"), for: chat)
+        let draft = cedar.draft(for: chat)
+        #expect(coordinator.openDestination(replyMatch.destination))
+        #expect(cedar.draft(for: chat) == draft)
         #expect(cedar.selectedChatID == ChatID("general"))
         #expect(coordinator.highlightedMessageKey == replyMatch.id)
         #expect(coordinator.scrollTargetMessageKey == replyMatch.id)
+    }
+
+    @Test("Local search finds names, previews and meetings only within the selected scope")
+    @MainActor
+    func scopedLocalSearch() async throws {
+        let (coordinator, _) = AppCoordinator.makeDemoCoordinator()
+        await coordinator.loadAll()
+        let harbor = try #require(coordinator.orderedWorkspaces.last)
+        #expect(coordinator.quickSwitchResults(matching: "Lukas Weber").isEmpty)
+        let groups = coordinator.quickSwitchResults(matching: "Lukas Weber", scope: .allWorkspaces)
+        #expect(groups.contains { $0.kind == .group && $0.id.accountID == harbor.accountID })
+        let channels = coordinator.quickSwitchResults(matching: "shift journal", scope: .allWorkspaces)
+        #expect(channels.map(\.id) == [ConversationKey(accountID: harbor.accountID, chatID: ChatID("general"))])
+        #expect(coordinator.quickSwitchResults(matching: "Elena").first?.kind == .direct)
+
+        #expect(coordinator.searchCalendar(matching: "Harbor Ops Deck").isEmpty)
+        let meetings = coordinator.searchCalendar(matching: "Harbor Ops Deck", scope: .allWorkspaces)
+        let hit = try #require(meetings.first)
+        #expect(hit.event.key.accountID == harbor.accountID)
+        #expect(coordinator.openCalendarEvent(
+            accountID: hit.event.key.accountID, sessionGeneration: hit.sessionGeneration, eventID: hit.event.eventID
+        ))
+        #expect(coordinator.selectedAccountID == harbor.accountID)
+        #expect(harbor.calendarFocusDate == hit.event.start)
+        #expect(harbor.selectedCalendarEvent?.key == hit.event.key)
+        #expect(coordinator.searchCalendar(matching: "jonas@harborlabs.example").count == 2)
     }
 
     @Test("Toggle reaction adds, removes, stays isolated on colliding general/m1, and rolls back on failure")

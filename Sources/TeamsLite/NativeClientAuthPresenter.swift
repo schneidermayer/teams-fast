@@ -3,9 +3,7 @@ import Foundation
 import WebKit
 import TeamsLiteCore
 
-/// Hosts the Microsoft desktop sign-in page and captures its HTTPS native-client
-/// redirect before WebKit attempts to load it. ASWebAuthenticationSession only
-/// supports custom-scheme callbacks, so it cannot host this Teams redirect.
+/// Capture the HTTPS native-client redirect before WebKit follows it.
 @MainActor
 final class NativeClientAuthPresenter: NSObject, WKNavigationDelegate, NSWindowDelegate {
     private static var activePresenter: NativeClientAuthPresenter?

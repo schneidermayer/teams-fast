@@ -43,23 +43,22 @@ public protocol ChatService: Sendable {
     nonisolated var canEditMail: Bool { get }
     nonisolated var canSendMail: Bool { get }
 
-    // Chat
+    func mentionCandidates(for destination: Destination) async throws -> [Mention]
     func listChannels(accountID: AccountID, sessionGeneration: SessionGeneration) async throws -> [Conversation]
     func listConversations(accountID: AccountID, sessionGeneration: SessionGeneration) async throws -> [Conversation]
     func fetchMessages(for destination: Destination, limit: Int, before messageID: MessageID?) async throws -> MessagePage
     func sendReply(_ command: SendReplyCommand) async throws -> ChatMessage
     func toggleReaction(_ command: ToggleReactionCommand) async throws -> ChatMessage
-    func events(accountID: AccountID, sessionGeneration: SessionGeneration) -> AsyncStream<ChatEvent>
 
     // Calendar
     func listCalendarEvents(accountID: AccountID, sessionGeneration: SessionGeneration, from: Date, to: Date) async throws -> [CalendarEvent]
-    func respondToCalendarEvent(accountID: AccountID, sessionGeneration: SessionGeneration, eventID: CalendarEventID, response: CalendarResponseStatus) async throws -> CalendarEvent
+    func respondToCalendarEvent(accountID: AccountID, sessionGeneration: SessionGeneration, eventID: CalendarEventID, response: CalendarResponseStatus) async throws
     func createCalendarEvent(_ request: CreateCalendarEventRequest) async throws -> CalendarEvent
     func deleteCalendarEvent(accountID: AccountID, sessionGeneration: SessionGeneration, eventID: CalendarEventID) async throws
 
     // Mail
     func listMailFolders(accountID: AccountID, sessionGeneration: SessionGeneration) async throws -> [MailFolder]
-    func listMailMessages(accountID: AccountID, sessionGeneration: SessionGeneration, folderID: MailFolderID, limit: Int) async throws -> [MailMessage]
+    func listMailMessages(accountID: AccountID, sessionGeneration: SessionGeneration, folderID: MailFolderID, nextPage: URL?) async throws -> MailPage
     func setMailRead(accountID: AccountID, sessionGeneration: SessionGeneration, messageID: MailMessageID, isRead: Bool) async throws -> MailMessage
     func setMailFlagged(accountID: AccountID, sessionGeneration: SessionGeneration, messageID: MailMessageID, isFlagged: Bool) async throws -> MailMessage
     func moveMailMessage(accountID: AccountID, sessionGeneration: SessionGeneration, messageID: MailMessageID, toFolderID: MailFolderID) async throws -> MailMessage
@@ -85,7 +84,7 @@ public extension ChatService {
     }
 
     func listCalendarEvents(accountID: AccountID, sessionGeneration: SessionGeneration, from: Date, to: Date) async throws -> [CalendarEvent] { [] }
-    func respondToCalendarEvent(accountID: AccountID, sessionGeneration: SessionGeneration, eventID: CalendarEventID, response: CalendarResponseStatus) async throws -> CalendarEvent {
+    func respondToCalendarEvent(accountID: AccountID, sessionGeneration: SessionGeneration, eventID: CalendarEventID, response: CalendarResponseStatus) async throws {
         throw ChatServiceError.readOnlyMode("Calendar updates are not enabled for this account.")
     }
     func createCalendarEvent(_ request: CreateCalendarEventRequest) async throws -> CalendarEvent {
@@ -96,7 +95,7 @@ public extension ChatService {
     }
 
     func listMailFolders(accountID: AccountID, sessionGeneration: SessionGeneration) async throws -> [MailFolder] { [] }
-    func listMailMessages(accountID: AccountID, sessionGeneration: SessionGeneration, folderID: MailFolderID, limit: Int) async throws -> [MailMessage] { [] }
+    func listMailMessages(accountID: AccountID, sessionGeneration: SessionGeneration, folderID: MailFolderID, nextPage: URL?) async throws -> MailPage { MailPage(messages: []) }
     func setMailRead(accountID: AccountID, sessionGeneration: SessionGeneration, messageID: MailMessageID, isRead: Bool) async throws -> MailMessage {
         throw ChatServiceError.readOnlyMode("Mail updates are not enabled for this account.")
     }

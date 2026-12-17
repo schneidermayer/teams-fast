@@ -10,14 +10,7 @@ struct MainWindowView: View {
     var body: some View {
         ZStack {
             VStack(spacing: 0) {
-                TeamsTopBarView(
-                    coordinator: coordinator,
-                    onOpenQuickSwitcher: { coordinator.isQuickSwitcherPresented = true },
-                    onOpenSearch: {
-                        coordinator.messageSearchScope = .currentWorkspace
-                        coordinator.isMessageSearchPresented = true
-                    }
-                )
+                TeamsTopBarView(coordinator: coordinator)
 
                 Divider()
 
@@ -64,6 +57,9 @@ struct MainWindowView: View {
             }
             .frame(width: 0, height: 0)
         )
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            coordinator.orderedWorkspaces.forEach { $0.flushDrafts() }
+        }
         .sheet(isPresented: $coordinator.isConnectAccountPresented) {
             ConnectWorkAccountSheet(coordinator: coordinator)
         }
@@ -91,11 +87,10 @@ struct MainWindowView: View {
         case .chat:
             HStack(spacing: 0) {
                 SidebarView(
-                    coordinator: coordinator,
                     workspace: workspace,
                     focusedTarget: $focusedTarget
                 )
-                .frame(width: 280)
+                .frame(width: 322)
 
                 Divider()
 
@@ -105,8 +100,13 @@ struct MainWindowView: View {
                     focusedTarget: $focusedTarget
                 )
             }
+            .task(id: coordinator.isWindowActive) {
+                if coordinator.isWindowActive { await workspace.refreshChatsIfStale() }
+            }
         case .calendar:
             CalendarView(coordinator: coordinator, workspace: workspace)
+        case .calls:
+            CallsView(workspace: workspace)
         case .mail:
             MailView(workspace: workspace)
         }

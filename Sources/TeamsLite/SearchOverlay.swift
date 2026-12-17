@@ -6,89 +6,89 @@ struct SearchOverlay: View {
     var focusedTarget: FocusState<FocusTarget?>.Binding
     let onDismiss: () -> Void
 
+    private enum Filter: String, CaseIterable {
+        case all = "All", chats = "Chats", messages = "Messages", mail = "Mail", calendar = "Calendar"
+    }
+
+    private struct Result {
+        let icon: String
+        let title: String
+        let detail: String
+        let account: String
+        var badge: String?
+        var date: Date?
+        let open: () -> Bool
+    }
+
     @State private var query = ""
-    @State private var highlightedIndex = 0
+    @State private var filter = Filter.all
+    @State private var selection = 0
 
-    private var searchingMessages: Bool { coordinator.isMessageSearchPresented }
+    private var searching: Bool { coordinator.isMessageSearchPresented }
 
-    private enum SearchEntry: Identifiable {
-        case chat(MessageSearchResult)
-        case mail(MailSearchResult)
-
-        var id: String {
-            switch self {
-            case .chat(let r): return "chat-\(r.id.accountID.rawValue)-\(r.id.chatID.rawValue)-\(r.id.messageID.rawValue)"
-            case .mail(let r): return "mail-\(r.id.accountID.rawValue)-\(r.id.messageID.rawValue)"
+    private var results: [Result] {
+        let scope = searching ? coordinator.messageSearchScope : .currentWorkspace
+        let kind = searching ? filter : .chats
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        var chats: [Result] = []
+        if kind == .all || kind == .chats {
+            chats = coordinator.quickSwitchResults(matching: term, scope: scope).map { chat in
+                let unread = chat.unreadCount > 0 ? "\(chat.unreadCount) unread" : nil
+                let title = chat.kind == .channel && chat.title.hasPrefix("#") ? String(chat.title.dropFirst()) : chat.title
+                return Result(
+                    icon: chat.kind.symbolName, title: title, detail: chat.subtitle ?? "",
+                    account: chat.accountName, badge: chat.hasDraft ? "Draft" : unread
+                ) { coordinator.openDestination(chat.destination) }
             }
         }
+        guard !term.isEmpty, kind != .chats else { return chats }
 
-        var timestamp: Date {
-            switch self {
-            case .chat(let r): return r.timestamp
-            case .mail(let r): return r.receivedAt
+        var matches: [Result] = []
+        if kind == .all || kind == .messages {
+            matches += coordinator.searchMessages(matching: term, scope: scope).map { item in
+                Result(
+                    icon: item.isThreadReply ? "arrowshape.turn.up.left" : "bubble.left",
+                    title: item.conversationTitle, detail: "\(item.senderName) · \(item.body)",
+                    account: item.accountName, date: item.timestamp
+                ) { coordinator.openDestination(item.destination) }
             }
         }
+        if kind == .all || kind == .mail {
+            matches += coordinator.searchMail(matching: term, scope: scope).map { item in
+                Result(
+                    icon: "envelope", title: item.subject, detail: "\(item.senderName) · \(item.preview)",
+                    account: item.accountName, date: item.receivedAt
+                ) {
+                    coordinator.openMail(
+                        accountID: item.accountID, sessionGeneration: item.sessionGeneration,
+                        folderID: item.folderID, messageID: item.messageID
+                    )
+                }
+            }
+        }
+        if kind == .all || kind == .calendar {
+            matches += coordinator.searchCalendar(matching: term, scope: scope).map { event, generation in
+                let account = event.key.accountID
+                let detail = [event.organizerName, event.location].compactMap { $0 }.joined(separator: " · ")
+                return Result(
+                    icon: "calendar", title: event.subject, detail: detail,
+                    account: coordinator.workspaces[account]?.profile.displayName ?? "", date: event.start
+                ) {
+                    coordinator.openCalendarEvent(accountID: account, sessionGeneration: generation, eventID: event.eventID)
+                }
+            }
+        }
+        let now = Date()
+        matches.sort { abs(($0.date ?? now).timeIntervalSince(now)) < abs(($1.date ?? now).timeIntervalSince(now)) }
+        return chats.prefix(6) + matches + chats.dropFirst(6)
     }
 
     var body: some View {
-        if searchingMessages {
-            let chatHits = coordinator.searchMessages(matching: query, scope: coordinator.messageSearchScope, limit: 40)
-                .map(SearchEntry.chat)
-            let mailHits = coordinator.searchMail(matching: query, scope: coordinator.messageSearchScope, limit: 30)
-                .map(SearchEntry.mail)
-            let combined = (chatHits + mailHits).sorted { $0.timestamp > $1.timestamp }
-            panel(combined, onOpen: openSearchEntry, row: searchRow)
-        } else {
-            panel(coordinator.quickSwitchResults(matching: query), onOpen: openQuickSwitch, row: chatRow)
-        }
-    }
-
-    private var prompt: String {
-        if searchingMessages { return "Search local messages & company mail…" }
-        return "Jump to a chat or channel in \(coordinator.selectedWorkspace?.profile.displayName ?? "workspace")…"
-    }
-
-    private var emptyText: String {
-        if !searchingMessages { return "No matching conversations" }
-        return query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "Type to search chat messages, email subjects, and senders locally."
-            : "No matching messages or emails found."
-    }
-
-    private func openQuickSwitch(_ item: QuickSwitchItem) {
-        coordinator.openDestination(item.destination)
-        finishOpen()
-    }
-
-    private func openSearchEntry(_ entry: SearchEntry) {
-        switch entry {
-        case .chat(let item):
-            coordinator.openDestination(item.destination)
-        case .mail(let item):
-            coordinator.openMail(
-                accountID: item.accountID,
-                sessionGeneration: item.sessionGeneration,
-                folderID: item.folderID,
-                messageID: item.messageID
-            )
-        }
-        finishOpen()
-    }
-
-    private func finishOpen() {
-        coordinator.isQuickSwitcherPresented = false
-        coordinator.isMessageSearchPresented = false
-        focusedTarget.wrappedValue = .composer
-    }
-
-    private func panel<Item: Identifiable, Row: View>(
-        _ results: [Item],
-        onOpen: @escaping (Item) -> Void,
-        row: @escaping (Item, Bool) -> Row
-    ) -> some View {
+        let items = results
         func open(_ index: Int) {
-            guard results.indices.contains(index) else { return }
-            onOpen(results[index])
+            guard items.indices.contains(index), items[index].open() else { return }
+            onDismiss()
+            focusedTarget.wrappedValue = coordinator.selectedWorkspace?.activeSection == .chat ? .composer : nil
         }
 
         return ZStack {
@@ -96,216 +96,108 @@ struct SearchOverlay: View {
                 .ignoresSafeArea()
                 .onTapGesture(perform: onDismiss)
 
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
-                    TextField(prompt, text: $query)
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField(searching ? "Search on this Mac" : "Jump to a chat or channel", text: $query)
                         .textFieldStyle(.plain)
                         .font(.title3)
-                        .focused(focusedTarget, equals: searchingMessages ? .messageSearch : .quickSwitcher)
-                        .onSubmit { open(highlightedIndex) }
-
-                    if searchingMessages {
+                        .focused(focusedTarget, equals: searching ? .messageSearch : .quickSwitcher)
+                        .onSubmit { open(selection) }
+                    if searching {
                         Picker("Scope", selection: $coordinator.messageSearchScope) {
-                            ForEach(MessageSearchScope.allCases) { scope in
-                                Text(scope.title).tag(scope)
-                            }
+                            ForEach(MessageSearchScope.allCases) { Text($0.title).tag($0) }
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden()
-                        .frame(width: 220)
+                        .fixedSize()
                     }
-
-                    Text("ESC")
-                        .font(.caption2)
+                    Button(action: onDismiss) { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.plain)
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
+                        .help("Close (Esc)")
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
+                .padding(14)
+
+                if searching {
+                    HStack {
+                        Picker("Type", selection: $filter) {
+                            ForEach(Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .fixedSize()
+                        Spacer()
+                        Text("Local results").font(.caption).foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 10)
+                }
 
                 Divider()
 
-                if results.isEmpty {
-                    Text(emptyText)
-                        .font(.callout)
+                if items.isEmpty {
+                    Text(query.isEmpty ? "Type a name or keyword to search." : "No matches")
                         .foregroundStyle(.secondary)
-                        .padding(searchingMessages ? 20 : 18)
-                        .frame(maxWidth: .infinity)
+                        .padding(20)
                 } else {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 2) {
-                            ForEach(Array(results.enumerated()), id: \.element.id) { index, item in
-                                row(item, index == highlightedIndex)
-                                    .onTapGesture { open(index) }
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            LazyVStack(spacing: 2) {
+                                ForEach(items.indices, id: \.self) { index in
+                                    Button { open(index) } label: { row(items[index], selected: index == selection) }
+                                        .buttonStyle(.plain)
+                                        .focusable(false)
+                                }
                             }
+                            .padding(8)
                         }
-                        .padding(8)
+                        .frame(maxHeight: 360)
+                        .onChange(of: selection) { proxy.scrollTo(selection) }
                     }
-                    .frame(maxHeight: searchingMessages ? 340 : 280)
                 }
             }
-            .frame(width: searchingMessages ? 620 : 480)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.14), lineWidth: 1)
-            )
+            .frame(width: searching ? 640 : 500)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
             .shadow(color: .black.opacity(0.18), radius: 20, y: 8)
-            .padding(.bottom, searchingMessages ? 90 : 120)
+            .padding(.bottom, 80)
         }
-        .onChange(of: query) { highlightedIndex = 0 }
-        .onChange(of: coordinator.messageSearchScope) { highlightedIndex = 0 }
-        .onChange(of: results.count) { highlightedIndex = min(highlightedIndex, max(0, results.count - 1)) }
-        .onKeyPress(.escape) { onDismiss(); return .handled }
+        .onChange(of: query) { selection = 0 }
+        .onChange(of: filter) { selection = 0 }
+        .onChange(of: coordinator.messageSearchScope) { selection = 0 }
+        .onChange(of: items.count) { selection = min(selection, max(0, items.count - 1)) }
+        .onExitCommand(perform: onDismiss)
         .onKeyPress(.downArrow) {
-            if highlightedIndex + 1 < results.count { highlightedIndex += 1 }
+            if selection + 1 < items.count { selection += 1 }
             return .handled
         }
         .onKeyPress(.upArrow) {
-            highlightedIndex = max(highlightedIndex - 1, 0)
+            selection = max(selection - 1, 0)
             return .handled
         }
-        .onKeyPress(.return) { open(highlightedIndex); return .handled }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(searchingMessages ? "Local message and mail search" : "Quick switcher")
     }
 
-    private func chatRow(_ item: QuickSwitchItem, isHighlighted: Bool) -> some View {
+    private func row(_ item: Result, selected: Bool) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: item.kind.symbolName)
-                .foregroundStyle(isHighlighted ? .white : .secondary)
-                .frame(width: 18)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(item.kind == .channel && item.title.hasPrefix("#") ? String(item.title.dropFirst()) : item.title)
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(isHighlighted ? .white : .primary)
-                if let subtitle = item.subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(isHighlighted ? .white.opacity(0.8) : .secondary)
-                }
+            Image(systemName: item.icon).frame(width: 20)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title).fontWeight(.medium)
+                if !item.detail.isEmpty { Text(item.detail).font(.callout).opacity(0.8) }
             }
-
-            Spacer()
-
-            if item.hasDraft {
-                Text("Draft")
-                    .font(.caption2)
-                    .foregroundStyle(isHighlighted ? .white : .secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background((isHighlighted ? Color.white.opacity(0.2) : Color.primary.opacity(0.08)), in: Capsule())
+            Spacer(minLength: 0)
+            if let badge = item.badge { Text(badge).font(.caption.weight(.medium)) }
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(item.account).fontWeight(.semibold)
+                if let date = item.date { Text(date.formatted(date: .abbreviated, time: .shortened)) }
             }
-
-            if item.unreadCount > 0 {
-                Text("\(item.unreadCount)")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(isHighlighted ? TeamsPalette.brand : Color.white)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(isHighlighted ? Color.white : TeamsPalette.brand, in: Capsule())
-            }
+            .font(.caption)
+            .fixedSize()
         }
+        .lineLimit(1)
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(isHighlighted ? TeamsPalette.brand : Color.clear))
+        .foregroundStyle(selected ? .white : Color.primary)
+        .background(selected ? TeamsPalette.brand : .clear, in: RoundedRectangle(cornerRadius: 7))
         .contentShape(Rectangle())
-        .accessibilityLabel("\(item.title), \(item.kind.accessibleKindLabel) in \(item.accountName)\(item.unreadCount > 0 ? ", \(item.unreadCount) unread" : "")")
-    }
-
-    @ViewBuilder
-    private func searchRow(_ entry: SearchEntry, isHighlighted: Bool) -> some View {
-        switch entry {
-        case .chat(let item):
-            resultCard(
-                accountID: item.destination.accountID,
-                accountName: item.accountName,
-                kindBadge: item.isThreadReply ? "Thread" : "Chat",
-                title: item.conversationTitle,
-                senderName: item.senderName,
-                body: item.body,
-                timestamp: item.timestamp,
-                isHighlighted: isHighlighted
-            )
-        case .mail(let item):
-            resultCard(
-                accountID: item.accountID,
-                accountName: item.accountName,
-                kindBadge: "Mail",
-                title: item.subject,
-                senderName: item.senderName,
-                body: item.preview,
-                timestamp: item.receivedAt,
-                isHighlighted: isHighlighted
-            )
-        }
-    }
-
-    private func resultCard(
-        accountID: AccountID,
-        accountName: String,
-        kindBadge: String,
-        title: String,
-        senderName: String,
-        body: String,
-        timestamp: Date,
-        isHighlighted: Bool
-    ) -> some View {
-        let toneColor = coordinator.workspaces[accountID]?.profile.badgeTone.color ?? TeamsPalette.brand
-
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(isHighlighted ? .white : toneColor)
-                    .frame(width: 7, height: 7)
-
-                Text(accountName)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(isHighlighted ? .white : toneColor)
-
-                Text("·")
-                    .font(.caption)
-                    .foregroundStyle(isHighlighted ? .white.opacity(0.75) : .secondary)
-
-                Text(title)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(isHighlighted ? .white : .primary)
-                    .lineLimit(1)
-
-                Text(kindBadge)
-                    .font(.caption2)
-                    .foregroundStyle(isHighlighted ? .white : .secondary)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background((isHighlighted ? Color.white.opacity(0.2) : Color.primary.opacity(0.08)), in: Capsule())
-
-                Spacer()
-
-                Text(timestamp.formatted(date: .numeric, time: .shortened))
-                    .font(.caption2)
-                    .foregroundStyle(isHighlighted ? .white.opacity(0.8) : .secondary)
-            }
-
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(senderName)
-                    .font(.callout.weight(.semibold))
-                    .foregroundStyle(isHighlighted ? .white : .primary)
-                Text(body)
-                    .font(.callout)
-                    .foregroundStyle(isHighlighted ? .white.opacity(0.9) : .secondary)
-                    .lineLimit(2)
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(isHighlighted ? TeamsPalette.brand : Color.clear))
-        .contentShape(Rectangle())
-        .accessibilityLabel("\(accountName), \(title), \(senderName): \(body)")
     }
 }

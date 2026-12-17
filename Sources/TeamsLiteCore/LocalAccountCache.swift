@@ -144,8 +144,6 @@ public final class FileAccountCacheStore: AccountCacheStore, Sendable {
         }
     }
 
-    // MARK: - Private
-
     private func prune(snapshot: CachedWorkspaceSnapshot, asOf currentDate: Date) -> CachedWorkspaceSnapshot {
         let cutoff = currentDate.addingTimeInterval(-retentionPolicy.maxMessageAge)
         let maxPerChat = max(0, retentionPolicy.maxMessagesPerChat)

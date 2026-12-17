@@ -40,8 +40,6 @@ public final class AppCoordinator {
         self.notificationDeliverer = deliverer
     }
 
-    // MARK: - Computed
-
     public var orderedWorkspaces: [AccountWorkspace] {
         accountOrder.compactMap { workspaces[$0] }
     }
@@ -76,7 +74,7 @@ public final class AppCoordinator {
                 guard let self else { return false }
                 guard self.isWindowActive else { return false }
                 guard self.selectedAccountID == key.accountID else { return false }
-                return self.workspaces[key.accountID]?.selectedChatID == key.chatID
+                return self.selectedWorkspace?.activeSection == .chat && self.selectedWorkspace?.selectedChatID == key.chatID
             },
             onAlert: { [weak self] alert in
                 guard let self else { return }
@@ -86,13 +84,12 @@ public final class AppCoordinator {
             }
         )
 
+        workspaces[profile.id]?.signOut()
         workspaces[profile.id] = workspace
         if !accountOrder.contains(profile.id) {
             accountOrder.append(profile.id)
         }
-        if let demoService = service as? DemoChatService {
-            demoServices[profile.id] = demoService
-        }
+        demoServices[profile.id] = service as? DemoChatService
         if selectIfFirst && selectedAccountID == nil {
             selectedAccountID = profile.id
         }
@@ -234,10 +231,7 @@ public final class AppCoordinator {
 
         selectedAccountID = destination.accountID
         workspace.activeSection = .chat
-        workspace.selectConversation(
-            destination.chatID,
-            threadRootMessageID: destination.threadRootMessageID
-        )
+        workspace.selectConversation(destination.chatID)
         if let targetMessageID = destination.targetMessageID {
             let key = MessageKey(
                 accountID: destination.accountID,
@@ -260,11 +254,14 @@ public final class AppCoordinator {
     ) -> Bool {
         guard let workspace = workspaces[accountID],
               !workspace.isSignedOut,
-              workspace.sessionGeneration == sessionGeneration
+              workspace.sessionGeneration == sessionGeneration,
+              workspace.mailMessages(in: folderID).contains(where: { $0.messageID == messageID })
         else { return false }
 
         selectedAccountID = accountID
         workspace.activeSection = .mail
+        workspace.mailFilter = .all
+        workspace.mailSearchQuery = ""
         workspace.selectMailFolder(folderID)
         workspace.selectMail(messageID)
         return true
@@ -278,11 +275,13 @@ public final class AppCoordinator {
     ) -> Bool {
         guard let workspace = workspaces[accountID],
               !workspace.isSignedOut,
-              workspace.sessionGeneration == sessionGeneration
+              workspace.sessionGeneration == sessionGeneration,
+              let event = workspace.calendarEvents.first(where: { $0.eventID == eventID })
         else { return false }
 
         selectedAccountID = accountID
         workspace.activeSection = .calendar
+        workspace.calendarFocusDate = event.start
         workspace.selectCalendarEvent(eventID)
         return true
     }
@@ -373,7 +372,13 @@ public final class AppCoordinator {
         return nil
     }
 
-    // MARK: - Local Message & Mail Search
+    // MARK: - Local search
+
+    private func searchWorkspaces(_ scope: MessageSearchScope) -> [AccountWorkspace] {
+        if scope == .allWorkspaces { return orderedWorkspaces.filter { !$0.isSignedOut } }
+        guard let selectedWorkspace, !selectedWorkspace.isSignedOut else { return [] }
+        return [selectedWorkspace]
+    }
 
     public func searchMessages(
         matching query: String,
@@ -381,14 +386,9 @@ public final class AppCoordinator {
         limit: Int = 60
     ) -> [MessageSearchResult] {
         guard limit > 0 else { return [] }
-        switch scope {
-        case .currentWorkspace:
-            return selectedWorkspace?.searchMessages(matching: query, limit: limit) ?? []
-        case .allWorkspaces:
-            var combined = orderedWorkspaces.flatMap { $0.searchMessages(matching: query, limit: limit) }
-            combined.sort(by: MessageSearchResult.newestFirst)
-            return Array(combined.prefix(limit))
-        }
+        if scope == .currentWorkspace { return selectedWorkspace?.searchMessages(matching: query, limit: limit) ?? [] }
+        let matches = orderedWorkspaces.flatMap { $0.searchMessages(matching: query, limit: limit) }
+        return Array(matches.sorted(by: MessageSearchResult.newestFirst).prefix(limit))
     }
 
     public func searchMail(
@@ -397,14 +397,65 @@ public final class AppCoordinator {
         limit: Int = 60
     ) -> [MailSearchResult] {
         guard limit > 0 else { return [] }
-        switch scope {
-        case .currentWorkspace:
-            return selectedWorkspace?.searchMail(matching: query, limit: limit) ?? []
-        case .allWorkspaces:
-            var combined = orderedWorkspaces.flatMap { $0.searchMail(matching: query, limit: limit) }
-            combined.sort(by: MailSearchResult.newestFirst)
-            return Array(combined.prefix(limit))
+        if scope == .currentWorkspace { return selectedWorkspace?.searchMail(matching: query, limit: limit) ?? [] }
+        let matches = orderedWorkspaces.flatMap { $0.searchMail(matching: query, limit: limit) }
+        return Array(matches.sorted(by: MailSearchResult.newestFirst).prefix(limit))
+    }
+
+    public func searchCalendar(
+        matching query: String, scope: MessageSearchScope = .currentWorkspace
+    ) -> [(event: CalendarEvent, sessionGeneration: SessionGeneration)] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return [] }
+        return searchWorkspaces(scope).flatMap { workspace in
+            workspace.calendarEvents.filter { event in
+                [event.subject, event.organizerName, event.organizerEmail ?? "", event.location ?? "", event.bodyPreview]
+                    .contains { $0.localizedStandardContains(term) } ||
+                event.attendees.contains { $0.name.localizedStandardContains(term) || $0.email.localizedStandardContains(term) }
+            }.map { ($0, workspace.sessionGeneration) }
         }
+    }
+
+    public func quickSwitchResults(
+        matching query: String, scope: MessageSearchScope = .currentWorkspace
+    ) -> [QuickSwitchItem] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var matches: [(rank: Int, item: QuickSwitchItem)] = []
+        for workspace in searchWorkspaces(scope) {
+            for chat in workspace.conversations {
+                let title = chat.title.lowercased()
+                let preview = workspace.preview(for: chat)
+                var detail = chat.kind == .channel ? chat.subtitle ?? preview : preview ?? chat.subtitle
+                let rank: Int
+                if term.isEmpty || title.hasPrefix(term) || title.hasPrefix("#\(term)") {
+                    rank = 0
+                } else if title.localizedStandardContains(term) {
+                    rank = 1
+                } else if chat.subtitle?.localizedStandardContains(term) == true {
+                    detail = chat.subtitle
+                    rank = 2
+                } else if let person = (chat.participants + (chat.callRecipients ?? [])).first(where: { $0.localizedStandardContains(term) }) {
+                    detail = person
+                    rank = 2
+                } else if preview?.localizedStandardContains(term) == true {
+                    detail = preview
+                    rank = 3
+                } else {
+                    continue
+                }
+
+                let destination = Destination(
+                    accountID: workspace.accountID, sessionGeneration: workspace.sessionGeneration, chatID: chat.chatID
+                )
+                matches.append((rank, QuickSwitchItem(
+                    id: chat.key, destination: destination, kind: chat.kind, title: chat.title, subtitle: detail,
+                    unreadCount: chat.unreadCount, hasDraft: !workspace.draft(for: chat.chatID).isEmpty,
+                    accountName: workspace.profile.displayName
+                )))
+            }
+        }
+
+        return matches.sorted { $0.rank < $1.rank }.map(\.item)
     }
 
     // MARK: - Meeting Handoff
@@ -431,48 +482,6 @@ public final class AppCoordinator {
             tenantName: workspace.profile.tenantName,
             chatTitle: title
         )
-    }
-
-    // MARK: - Quick Switcher (⌘K)
-
-    public func quickSwitchResults(matching query: String) -> [QuickSwitchItem] {
-        guard let workspace = selectedWorkspace, !workspace.isSignedOut else { return [] }
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-
-        var matches: [(rank: Int, item: QuickSwitchItem)] = []
-        for conversation in workspace.conversations {
-            let title = conversation.title.lowercased()
-            let rank: Int
-            if trimmed.isEmpty || title.hasPrefix(trimmed) || title.hasPrefix("#\(trimmed)") {
-                rank = 0
-            } else if title.contains(trimmed) {
-                rank = 1
-            } else if conversation.subtitle?.lowercased().contains(trimmed) == true ||
-                        conversation.participants.joined(separator: " ").lowercased().contains(trimmed) {
-                rank = 2
-            } else {
-                continue
-            }
-
-            let destination = Destination(
-                accountID: workspace.accountID,
-                sessionGeneration: workspace.sessionGeneration,
-                chatID: conversation.chatID
-            )
-            let item = QuickSwitchItem(
-                id: conversation.key,
-                destination: destination,
-                kind: conversation.kind,
-                title: conversation.title,
-                subtitle: conversation.subtitle,
-                unreadCount: conversation.unreadCount,
-                hasDraft: !workspace.draft(for: conversation.chatID).isEmpty,
-                accountName: workspace.profile.displayName
-            )
-            matches.append((rank, item))
-        }
-
-        return matches.sorted { $0.rank < $1.rank }.map(\.item)
     }
 
     // MARK: - Demo Helpers

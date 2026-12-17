@@ -24,25 +24,14 @@ public enum MailFolderKind: String, Hashable, Sendable, Codable, CaseIterable {
     case trash
     case custom
 
-    public var defaultFolderID: MailFolderID? {
-        switch self {
-        case .inbox: return .inbox
-        case .sent: return .sent
-        case .drafts: return .drafts
-        case .archive: return .archive
-        case .trash: return .trash
-        case .junk, .custom: return nil
-        }
-    }
-
     public static func infer(from displayName: String) -> MailFolderKind {
         switch displayName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "inbox": return .inbox
-        case "sent", "sent items", "sent mail": return .sent
-        case "drafts": return .drafts
-        case "archive": return .archive
-        case "junk", "junk email", "spam": return .junk
-        case "trash", "deleted items": return .trash
+        case "inbox", "posteingang", "boîte de réception", "posta in arrivo": return .inbox
+        case "sent", "sent items", "sent mail", "gesendete elemente", "éléments envoyés", "posta inviata": return .sent
+        case "drafts", "entwürfe", "brouillons", "bozze": return .drafts
+        case "archive", "archiv", "archivio": return .archive
+        case "junk", "junk email", "junk-e-mail", "spam", "courrier indésirable", "posta indesiderata": return .junk
+        case "trash", "deleted items", "gelöschte elemente", "éléments supprimés", "posta eliminata": return .trash
         default: return .custom
         }
     }
@@ -98,6 +87,28 @@ public struct MailMessage: Equatable, Sendable, Identifiable, Codable {
     public let hasAttachments: Bool
     public let importance: MailImportance
 
+    /// Keep the original URL (including Outlook Safe Links) behind a short, readable label.
+    public var readableBody: AttributedString {
+        var result = AttributedString()
+        var start = bodyText.startIndex
+        for match in bodyText.matches(of: /https?:\/\/[^<>\s\]]+/) {
+            let text = match.output
+            guard let url = URL(string: String(text)), let host = url.host, url.user == nil else { continue }
+            result += AttributedString(bodyText[start..<match.range.lowerBound])
+            var link = AttributedString(text.count > 64 ? "\(host)/…" : String(text))
+            link.link = url
+            result += link
+            start = match.range.upperBound
+        }
+        result += AttributedString(bodyText[start...])
+        return result
+    }
+
+    func matches(_ query: String) -> Bool {
+        [subject, bodyPreview, bodyText].contains { $0.localizedStandardContains(query) } ||
+            ([from] + to + cc).contains { $0.displayText.localizedStandardContains(query) || $0.address.localizedStandardContains(query) }
+    }
+
     public init(
         key: MailMessageKey,
         folderID: MailFolderID,
@@ -130,6 +141,16 @@ public struct MailMessage: Equatable, Sendable, Identifiable, Codable {
         self.isFlagged = isFlagged
         self.hasAttachments = hasAttachments
         self.importance = importance
+    }
+}
+
+public struct MailPage: Sendable {
+    public let messages: [MailMessage]
+    public let nextPage: URL?
+
+    public init(messages: [MailMessage], nextPage: URL? = nil) {
+        self.messages = messages
+        self.nextPage = nextPage
     }
 }
 
@@ -174,7 +195,9 @@ public struct MailComposeDraft: Equatable, Sendable, Codable {
     public var ccAddresses: [String] { Self.parseAddresses(cc) }
 
     public var canSend: Bool {
-        !recipientAddresses.isEmpty && !subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let recipients = recipientAddresses
+        guard !recipients.isEmpty, !subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        return (recipients + ccAddresses).allSatisfy { $0.wholeMatch(of: /[^@\s<>]+@[^@\s<>]+/) != nil }
     }
 
     public static func reply(to message: MailMessage, replyAll: Bool = false, currentUserEmail: String? = nil) -> MailComposeDraft {
@@ -183,14 +206,9 @@ public struct MailComposeDraft: Equatable, Sendable, Codable {
         let toList = replyAddresses.isEmpty ? [message.from.address] : replyAddresses
         var ccList: [String] = []
         if replyAll {
-            let selfLower = currentUserEmail?.lowercased()
-            let others = (message.to + message.cc)
-                .map(\.address)
-                .filter { addr in
-                    let lower = addr.lowercased()
-                    return !toList.contains(where: { $0.lowercased() == lower }) && lower != selfLower
-                }
-            ccList = Array(NSOrderedSet(array: others)) as? [String] ?? others
+            var seen = Set(toList.map { $0.lowercased() })
+            if let currentUserEmail { seen.insert(currentUserEmail.lowercased()) }
+            ccList = (message.to + message.cc).map(\.address).filter { seen.insert($0.lowercased()).inserted }
         }
         return MailComposeDraft(
             to: toList.joined(separator: ", "),
@@ -215,7 +233,7 @@ public struct MailComposeDraft: Equatable, Sendable, Codable {
     private static func parseAddresses(_ raw: String) -> [String] {
         raw.split(whereSeparator: { $0 == "," || $0 == ";" || $0.isNewline })
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty && $0.contains("@") }
+            .filter { !$0.isEmpty }
     }
 }
 

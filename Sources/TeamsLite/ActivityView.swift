@@ -8,7 +8,9 @@ struct ActivityView: View {
     var body: some View {
         let accountAlerts = coordinator.alerts.filter { $0.destination.accountID == workspace.accountID }
         let unreadChats = workspace.orderedConversations.filter { $0.unreadCount > 0 }
-        let unreadMails = workspace.mailMessages(in: .inbox).filter { !$0.isRead }
+        let mentions = workspace.mentionsOfMe
+        let inbox = workspace.mailFolders.first { $0.kind == .inbox }?.id ?? .inbox
+        let unreadMails = workspace.mailMessages(in: inbox).filter { !$0.isRead }
         let upcoming = Array(workspace.upcomingEvents.prefix(5))
 
         VStack(spacing: 0) {
@@ -26,7 +28,7 @@ struct ActivityView: View {
 
             Divider()
 
-            if accountAlerts.isEmpty && unreadChats.isEmpty && unreadMails.isEmpty && upcoming.isEmpty {
+            if mentions.isEmpty && accountAlerts.isEmpty && unreadChats.isEmpty && unreadMails.isEmpty && upcoming.isEmpty {
                 ContentUnavailableView(
                     "All Caught Up",
                     systemImage: "checkmark.circle",
@@ -35,7 +37,21 @@ struct ActivityView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
+                    LazyVStack(alignment: .leading, spacing: 18) {
+                        if !mentions.isEmpty {
+                            sectionHeader("Mentions")
+                            ForEach(mentions) { message in
+                                let chat = workspace.conversation(for: message.key.chatID)
+                                activityCard(icon: "at", tint: TeamsPalette.brand,
+                                             title: "\(message.senderName) in \(chat?.title ?? "Chat")",
+                                             subtitle: message.body, timestamp: message.timestamp) {
+                                    coordinator.openDestination(Destination(
+                                        accountID: workspace.accountID, sessionGeneration: workspace.sessionGeneration,
+                                        chatID: message.key.chatID, targetMessageID: message.messageID
+                                    ))
+                                }
+                            }
+                        }
                         if !accountAlerts.isEmpty {
                             sectionHeader("Recent Alerts")
                             ForEach(accountAlerts) { alert in
@@ -54,12 +70,11 @@ struct ActivityView: View {
                         if !unreadChats.isEmpty {
                             sectionHeader("Unread Chats")
                             ForEach(unreadChats) { conv in
-                                let latest = workspace.messages(for: conv.chatID).last
                                 activityCard(
                                     icon: conv.kind.symbolName,
                                     tint: TeamsPalette.brand,
                                     title: "\(conv.iconPairedTitle) (\(conv.unreadCount) unread)",
-                                    subtitle: latest.map { "\($0.senderName): \($0.body)" } ?? conv.subtitle ?? "",
+                                    subtitle: workspace.preview(for: conv) ?? conv.subtitle ?? "",
                                     timestamp: conv.lastActivityAt
                                 ) {
                                     _ = coordinator.openDestination(Destination(

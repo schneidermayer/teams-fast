@@ -69,6 +69,7 @@ extension WorkspaceSection {
         case .chat: return "bubble.left.and.bubble.right"
         case .calendar: return "calendar"
         case .mail: return "envelope"
+        case .calls: return "phone"
         }
     }
 
@@ -78,6 +79,7 @@ extension WorkspaceSection {
         case .chat: return "bubble.left.and.bubble.right.fill"
         case .calendar: return "calendar"
         case .mail: return "envelope.fill"
+        case .calls: return "phone.fill"
         }
     }
 }
@@ -140,7 +142,7 @@ enum FocusTarget: Hashable {
 }
 
 enum ReactionPalette {
-    static let quickEmojis: [String] = ["👍", "❤️", "🎉", "👀", "🚀", "🙏"]
+    static let quickEmojis: [String] = ["👍", "❤️", "😂", "😮", "😢", "😠", "👏", "🎉", "👀", "🚀", "🙏"]
 }
 
 func initials(for name: String) -> String {
@@ -153,28 +155,16 @@ struct AvatarBadgeView: View {
     let name: String
     var size: CGFloat = 28
     var tint: Color = TeamsPalette.brand
-    var showPresence: Bool = false
-    var isOnline: Bool = true
 
     var body: some View {
-        ZStack(alignment: .bottomTrailing) {
-            Circle()
-                .fill(tint.opacity(0.16))
-                .overlay(
-                    Text(initials(for: name))
-                        .font(.system(size: size * 0.38, weight: .semibold))
-                        .foregroundStyle(tint)
-                )
-                .frame(width: size, height: size)
-
-            if showPresence {
-                Circle()
-                    .fill(isOnline ? TeamsPalette.presenceOnline : .orange)
-                    .frame(width: max(8, size * 0.28), height: max(8, size * 0.28))
-                    .overlay(Circle().stroke(TeamsPalette.card, lineWidth: 1.5))
-                    .offset(x: 1, y: 1)
+        Circle()
+            .fill(tint.opacity(0.16))
+            .overlay {
+                Text(initials(for: name))
+                    .font(.system(size: size * 0.38, weight: .semibold))
+                    .foregroundStyle(tint)
             }
-        }
+            .frame(width: size, height: size)
     }
 }
 
@@ -192,5 +182,30 @@ struct CountBadge: View {
                 .padding(.vertical, 1.5)
                 .background(color, in: Capsule())
         }
+    }
+}
+
+struct ProfileAvatar: View {
+    let workspace: AccountWorkspace
+    let userID: UserID?
+    let name: String
+    let size: CGFloat
+    @State private var image: NSImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(nsImage: image).resizable().scaledToFill()
+                    .frame(width: size, height: size).clipShape(Circle())
+            } else {
+                AvatarBadgeView(name: name, size: size, tint: workspace.profile.badgeTone.color)
+            }
+        }
+        .task(id: workspace.canLoadPhotos ? userID : nil) {
+            image = nil
+            guard let userID, let data = await workspace.profilePhoto(for: userID), !Task.isCancelled else { return }
+            image = NSImage(data: data)
+        }
+        .accessibilityHidden(true)
     }
 }
