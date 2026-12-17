@@ -4,6 +4,31 @@ import Testing
 
 @Suite("Per-Account Local Cache: Isolation, Retention, and Deletion")
 struct AccountCacheTests {
+    @Test("Draft changes coalesce, flush before quit and never restore after account removal")
+    @MainActor
+    func draftPersistence() async throws {
+        let directory = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = FileAccountCacheStore(baseDirectory: directory)
+        let seed = DemoFixtures.makeDemoPair().cedar
+        let app = AppCoordinator(cacheStore: store)
+        let workspace = app.addAccount(profile: seed.profile, service: DemoChatService(seed: seed))
+        await workspace.loadInitial()
+        let chat = ChatID("general")
+        workspace.setDraftText("a", for: chat)
+        workspace.setDraftText("ab", for: chat)
+        func saved() throws -> CachedWorkspaceSnapshot? {
+            try store.load(for: seed.profile.id, expectedGeneration: workspace.sessionGeneration)
+        }
+        #expect(try saved()?.draftsByChat[chat] == nil)
+        workspace.flushDrafts()
+        #expect(try saved()?.draftsByChat[chat]?.text == "ab")
+        workspace.setDraftText("abc", for: chat)
+        app.removeAccount(seed.profile.id)
+        workspace.flushDrafts()
+        #expect(!FileManager.default.fileExists(atPath: store.snapshotFileURL(for: seed.profile.id).path))
+    }
+
     @Test("Colliding general/m1 accounts store isolated caches with 0700/0600 permissions")
     func cacheIsolationAndPermissions() throws {
         let tempDir = try makeTempDir()

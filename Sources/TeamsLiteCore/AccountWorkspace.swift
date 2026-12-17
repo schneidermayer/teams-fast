@@ -108,6 +108,14 @@ public final class AccountWorkspace: Identifiable {
 
     var isDemoService: Bool { service is DemoChatService }
 
+    public func contactID(for email: String?) -> UserID? {
+        guard let email, !email.isEmpty else { return nil }
+        if profile.userEmail?.caseInsensitiveCompare(email) == .orderedSame { return profile.userID }
+        return conversations.first {
+            $0.kind == .direct && $0.callRecipients?.first?.caseInsensitiveCompare(email) == .orderedSame
+        }?.peerID
+    }
+
     public func profilePhoto(for userID: UserID) async -> Data? {
         guard canLoadPhotos, !isSignedOut, let graph = service as? GraphChatService else { return nil }
         if photos[userID] == nil {
@@ -232,7 +240,7 @@ public final class AccountWorkspace: Identifiable {
     public func setDraftText(_ text: String, for chatID: ChatID) {
         guard !isSignedOut, draftsByChat[chatID]?.text != text else { return }
         draftsByChat[chatID, default: DraftState()].edit(text)
-        guard cacheStore != nil, !isSignedOut else { return }
+        guard cacheStore != nil else { return }
         draftSave?.cancel()
         draftSave = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(350))
@@ -702,9 +710,12 @@ public final class AccountWorkspace: Identifiable {
             setConversations(refreshed.map { conversation in
                 guard let existing = self.conversation(for: conversation.chatID) else { return conversation }
                 var updated = conversation
-                if conversation.kind == .channel, conversation.subtitle == nil, existing.subtitle != nil {
+                if conversation.kind == .channel {
+                    if conversation.title == "Channel" { updated.title = existing.title }
+                    updated.subtitle = conversation.subtitle ?? existing.subtitle
+                }
+                if conversation.usesSenderNames == true && existing.usesSenderNames == true {
                     updated.title = existing.title
-                    updated.subtitle = existing.subtitle
                 }
                 if !isDemoService && conversation.lastActivityAt > existing.lastActivityAt {
                     hasMoreMessagesByChat[conversation.chatID] = nil
@@ -717,7 +728,7 @@ public final class AccountWorkspace: Identifiable {
                    existing.title != profile.userDisplayName { updated.title = existing.title }
                 return updated
             } + cachedChannels)
-            if selectedConversation == nil { selectedChatID = conversations.first?.chatID }
+            if selectedConversation == nil { selectedChatID = initialChatID }
             connectionState = .connected
             canLoadPhotos = !isDemoService
             lastErrorMessage = nil
@@ -855,6 +866,10 @@ public final class AccountWorkspace: Identifiable {
 
     // MARK: - Private Helpers
 
+    private var initialChatID: ChatID? {
+        conversations.first { $0.kind != .channel && !$0.isMeeting }?.chatID ?? conversations.first?.chatID
+    }
+
     private func setConversations(_ newList: [Conversation]) {
         var seen: Set<ChatID> = []
         conversations = newList.filter { $0.key.accountID == accountID && seen.insert($0.chatID).inserted }
@@ -937,6 +952,11 @@ public final class AccountWorkspace: Identifiable {
         guard changed else { return }
         messages.sort { ($0.timestamp, $0.messageID.rawValue) < ($1.timestamp, $1.messageID.rawValue) }
         messagesByChat[chatID] = messages
+        if let index = conversationIndexByChatID[chatID], conversations[index].usesSenderNames == true {
+            let senders = messages.lazy.filter { !$0.isFromCurrentUser && $0.senderName != "Unknown" }
+            let names = Set(senders.map(\.senderName)).sorted()
+            if names.count > 1 { conversations[index].title = Conversation.groupTitle(names) }
+        }
         invalidateTimeline(for: chatID)
     }
 
@@ -988,7 +1008,7 @@ public final class AccountWorkspace: Identifiable {
             draftsByChat[chatID] = draft
         }
         if selectedChatID == nil {
-            selectedChatID = snapshot.conversations.first?.chatID
+            selectedChatID = initialChatID
         }
         if calendarEvents.isEmpty && !snapshot.calendarEvents.isEmpty {
             calendarEvents = snapshot.calendarEvents

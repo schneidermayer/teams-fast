@@ -17,6 +17,7 @@ public struct Mention: Identifiable, Equatable, Codable, Sendable {
 extension DraftState {
     public var mentionQuery: String? {
         guard let at = text.lastIndex(of: "@"), at == text.startIndex || text[text.index(before: at)].isWhitespace else { return nil }
+        if let offset = mentions?.last?.offset, offset == text.distance(from: text.startIndex, to: at) { return nil }
         let query = text[text.index(after: at)...]
         return query.contains(where: \.isWhitespace) ? nil : String(query)
     }

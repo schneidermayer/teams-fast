@@ -208,13 +208,7 @@ public actor GraphChatService: ChatService {
                 title = otherMembers.first ?? participants.first ?? "Direct Chat"
             } else {
                 let names = otherMembers.isEmpty ? participants : otherMembers
-                if names.isEmpty {
-                    title = "Group Chat"
-                } else if names.count <= 3 {
-                    title = names.joined(separator: ", ")
-                } else {
-                    title = "\(names.prefix(3).joined(separator: ", ")) +\(names.count - 3)"
-                }
+                title = names.isEmpty ? "Group Chat" : Conversation.groupTitle(names)
             }
 
             let updatedDate = Self.parseISO8601(dto.lastUpdatedDateTime)

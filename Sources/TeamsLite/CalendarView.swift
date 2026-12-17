@@ -401,7 +401,8 @@ struct CalendarView: View {
                                 .foregroundStyle(.secondary)
                             ForEach(event.attendees, id: \.email) { attendee in
                                 HStack(spacing: 8) {
-                                    AvatarBadgeView(name: attendee.name, size: 24, tint: TeamsPalette.brand)
+                                    ProfileAvatar(workspace: workspace, userID: workspace.contactID(for: attendee.email),
+                                                  name: attendee.name, size: 24)
                                     VStack(alignment: .leading, spacing: 1) {
                                         Text(attendee.name)
                                             .font(.callout)

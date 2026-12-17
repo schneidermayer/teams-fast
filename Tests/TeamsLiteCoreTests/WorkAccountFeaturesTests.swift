@@ -150,9 +150,9 @@ struct WorkAccountFeaturesTests {
                 #expect(auth == "Bearer primary" && skype == "skypetoken=chat")
                 switch (request.httpMethod, url.path) {
                 case ("GET", "/v1/users/ME/conversations"):
-                    json = #"{"conversations":[{"id":"19:group@thread.v2","threadProperties":{"topic":"Group"}},{"id":"19:existing@thread.tacv2"},{"id":"19:me_00000000-0000-0000-0000-000000000001@unq.gbl.spaces"}]}"#
+                    json = #"{"conversations":[{"id":"19:group@thread.v2"},{"id":"19:existing@thread.tacv2","threadProperties":{"spaceThreadTopic":"Team"}},{"id":"19:me_00000000-0000-0000-0000-000000000001@unq.gbl.spaces"}]}"#
                 case ("GET", "/v1/users/ME/conversations/19:group@thread.v2/messages"):
-                    json = #"{"messages":[{"id":"123","content":"Hi","from":"8:orgid:peer"}]}"#
+                    json = #"{"messages":[{"id":"123","content":"Hi","from":"8:orgid:peer","imdisplayname":"Eli"},{"id":"124","content":"Hello","from":"8:orgid:other","imdisplayname":"Jo"}]}"#
                 case ("POST", "/v1/users/ME/conversations/19:group@thread.v2/messages"):
                     json = #"{"OriginalArrivalTime":456}"#
                 case ("PUT", "/v1/users/ME/conversations/19:group@thread.v2/messages/123/properties"):
@@ -182,6 +182,7 @@ struct WorkAccountFeaturesTests {
         #expect(direct.title == "Lin")
         #expect(try await workspace.callRecipients(for: direct.chatID) == ["lin@example.com"])
         let userID = try #require(direct.peerID)
+        #expect(workspace.contactID(for: "Lin@Example.com") == userID)
         for _ in 0..<2 { #expect(await workspace.profilePhoto(for: userID) == Data("photo".utf8)) }
         #expect(transport.recordedRequests().filter { $0.url?.lastPathComponent == "$value" }.count == 1)
         #expect(workspace.calendarEvents.isEmpty && workspace.mailFolders.isEmpty)
@@ -191,6 +192,7 @@ struct WorkAccountFeaturesTests {
         #expect(workspace.selectedMailMessage?.subject == "Hello")
         #expect(workspace.channelErrorMessage == nil)
         let group = try #require(workspace.selectedChatID)
+        #expect(workspace.selectedConversation?.title == "Eli, Jo")
         let channel = try #require(workspace.conversations.first { $0.title == "General" })
         workspace.setDraftText("Post", for: channel.chatID)
         #expect(await workspace.sendDraft(for: channel.chatID)?.value == true)
@@ -202,6 +204,8 @@ struct WorkAccountFeaturesTests {
         await workspace.refresh()
         #expect(transport.recordedRequests().filter { $0.url?.path.contains("joinedTeams") == true }.count == 1)
         await workspace.loadChannels()
+        #expect(workspace.conversation(for: ChatID("19:existing@thread.tacv2"))?.title == "Native")
+        #expect(workspace.selectedConversation?.title == "Eli, Jo")
         #expect(workspace.connectionState.isConnected)
         #expect(workspace.canSend(in: group))
         await workspace.loadCalendar()

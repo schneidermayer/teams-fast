@@ -187,7 +187,9 @@ struct SearchOverlay: View {
             Spacer(minLength: 0)
             if let badge = item.badge { Text(badge).font(.caption.weight(.medium)) }
             VStack(alignment: .trailing, spacing: 2) {
-                Text(item.account).fontWeight(.semibold)
+                if coordinator.messageSearchScope == .allWorkspaces && searching {
+                    Text(item.account).fontWeight(.semibold).frame(maxWidth: 145, alignment: .trailing)
+                }
                 if let date = item.date { Text(date.formatted(date: .abbreviated, time: .shortened)) }
             }
             .font(.caption)

@@ -165,33 +165,17 @@ public final class AppCoordinator {
             ),
             oauthClient: oauthClient
         )
-        let service: any ChatService
-        if config.usesNativeTeamsChat {
-            let chat = TeamsNativeChatService(
-                profile: record.profile,
-                configuration: config,
-                tokenProvider: provider,
-                transport: transport
-            )
-            if config.includeCalendar || config.includeMail || config.includeChannels {
-                service = GraphChatService(
-                    profile: record.profile,
-                    configuration: config,
-                    tokenProvider: SupplementalGraphTokenProvider(session: provider),
-                    nativeChat: chat,
-                    transport: transport
-                )
-            } else {
-                service = chat
-            }
-        } else {
-            service = GraphChatService(
-                profile: record.profile,
-                configuration: config,
-                tokenProvider: provider,
-                transport: transport
-            )
+        let native = config.usesNativeTeamsChat ? TeamsNativeChatService(
+            profile: record.profile, configuration: config, tokenProvider: provider, transport: transport
+        ) : nil
+        if let native, !config.includeCalendar && !config.includeMail && !config.includeChannels && !config.allowSend {
+            return addAccount(profile: record.profile, service: native, selectIfFirst: false)
         }
+        let graphProvider: any GraphTokenProvider = native == nil ? provider : SupplementalGraphTokenProvider(session: provider)
+        let service = GraphChatService(
+            profile: record.profile, configuration: config, tokenProvider: graphProvider,
+            nativeChat: native, transport: transport
+        )
         return addAccount(profile: record.profile, service: service, selectIfFirst: false)
     }
 

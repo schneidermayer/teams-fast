@@ -167,8 +167,9 @@ public enum DemoFixtures {
                 "I added the keyboard navigation verification items for ⌘K and Escape focus restore.",
                 offsetMinutes: -165, parent: MessageID("m1")),
             msg(accountID, chGeneral, "m1-r2", "Mei Chen", false,
-                "Sidebar truncation at larger text sizes looks clean now.",
-                offsetMinutes: -152, parent: MessageID("m1")),
+                "@Mina Patel, the sidebar looks good at larger text sizes.",
+                offsetMinutes: -152, parent: MessageID("m1"),
+                mentions: [Mention(userID: profile.userID, displayName: profile.userDisplayName)]),
             msg(accountID, chGeneral, "m1-r3", profile.userDisplayName, true,
                 "Thanks both — I will run the release baseline right after standup.",
                 offsetMinutes: -130, parent: MessageID("m1")),
@@ -688,7 +689,8 @@ public enum DemoFixtures {
         _ body: String,
         offsetMinutes: Int,
         parent: MessageID? = nil,
-        reactions: [MessageReaction] = []
+        reactions: [MessageReaction] = [],
+        mentions: [Mention]? = nil
     ) -> ChatMessage {
         ChatMessage(
             key: MessageKey(accountID: accountID, chatID: chatID, messageID: MessageID(rawMessageID)),
@@ -697,7 +699,7 @@ public enum DemoFixtures {
             body: body,
             timestamp: baseDate.addingTimeInterval(Double(offsetMinutes * 60)),
             parentMessageID: parent,
-            reactions: reactions
+            reactions: reactions, mentions: mentions
         )
     }
 }

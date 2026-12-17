@@ -94,8 +94,7 @@ public actor TeamsNativeChatService: ChatService {
         case .group:
             peer = nil
             let names = others.compactMap { memberNames[$0] }
-            let suffix = names.count > 3 ? " +\(names.count - 3)" : ""
-            let roster = names.prefix(3).joined(separator: ", ") + suffix
+            let roster = Conversation.groupTitle(names)
             let fallback = chat.isMeeting ? "Meeting chat" : "Group Chat"
             let lastSender = mine ? nil : senderName.map { "Group with \($0)" }
             title = topic ?? trimmed(roster) ?? lastSender ?? fallback
@@ -116,13 +115,15 @@ public actor TeamsNativeChatService: ChatService {
         let unread = if let horizon, let lastID {
             !mine && message?.isSystem == false && lastID > horizon
         } else { false }
-        return Conversation(
+        var result = Conversation(
             key: ConversationKey(accountID: profile.id, chatID: chatID),
             kind: kind, title: title, subtitle: subtitle,
             participants: members.compactMap { memberNames[$0] },
             lastActivityAt: message?.date ?? .distantPast,
             unreadCount: unread ? 1 : 0, peerID: peer, preview: preview
         )
+        if kind == .group && !chat.isMeeting && topic == nil && others.isEmpty { result.usesSenderNames = true }
+        return result
     }
 
     // 1:1 IDs encode both participants as 19:<oid>_<oid>@unq.gbl.spaces.

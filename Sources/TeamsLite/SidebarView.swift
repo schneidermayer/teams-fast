@@ -28,7 +28,7 @@ struct SidebarView: View {
             filter.includes(chat) && (!unreadOnly || chat.unreadCount > 0)
                 && (query.isEmpty || chat.title.localizedStandardContains(query)
                     || chat.subtitle?.localizedStandardContains(query) == true
-                    || chat.preview?.localizedStandardContains(query) == true)
+                    || workspace.preview(for: chat)?.localizedStandardContains(query) == true)
         }
     }
 
@@ -50,7 +50,7 @@ struct SidebarView: View {
             }
             .padding(12)
 
-            Picker("Conversations", selection: $filter) {
+            Picker("Conversations", selection: Binding(get: { filter }, set: selectFilter)) {
                 ForEach(Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
             .labelsHidden().pickerStyle(.segmented).controlSize(.small)
@@ -59,7 +59,7 @@ struct SidebarView: View {
             TextField(filter == .channels ? "Filter teams and channels" : "Filter chats", text: $query)
                 .textFieldStyle(.roundedBorder).padding(10)
 
-            if workspace.isWorkAccount && !workspace.canLoadPhotos && filter != .channels && !workspace.isRefreshing {
+            if workspace.isWorkAccount && !workspace.canLoadPhotos && !workspace.isRefreshing {
                 Button("Refresh chats  ⌘R") { Task { await workspace.refresh() } }
                     .padding([.horizontal, .bottom], 10)
             }
@@ -97,11 +97,13 @@ struct SidebarView: View {
             }
         }
         .background(TeamsPalette.sidebar)
-        .onChange(of: filter) {
-            query = ""
-            if filter == .channels && workspace.needsChannelRefresh {
-                Task { await workspace.loadChannels() }
-            }
+        .onChange(of: filter) { query = "" }
+    }
+
+    private func selectFilter(_ selection: Filter) {
+        filter = selection
+        if selection == .channels && workspace.needsChannelRefresh {
+            Task { await workspace.loadChannels() }
         }
     }
 

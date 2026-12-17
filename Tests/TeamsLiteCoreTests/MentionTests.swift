@@ -12,6 +12,9 @@ struct MentionTests {
         draft.insert(Mention(userID: UserID("one"), displayName: "Jo"))
         draft.edit(draft.text + "& @")
         draft.insert(Mention(userID: UserID("two"), displayName: "Jo"))
+        draft.edit(String(draft.text.dropLast()))
+        #expect(draft.mentionQuery == nil)
+        draft.edit(draft.text + " ")
         draft.edit("Hi " + draft.text)
         draft = try JSONDecoder().decode(DraftState.self, from: JSONEncoder().encode(draft))
         #expect(draft.mentions?.htmlBody(draft.text) == #"Hi 👋 <at id="0">Jo</at> &amp; <at id="1">Jo</at> "#)
@@ -39,7 +42,8 @@ struct MentionTests {
         #expect(cedar.draft(for: chat).mentions?.first?.userID == person.userID)
         #expect(await cedar.sendDraft(for: chat)?.value == true)
         #expect(cedar.messages(for: chat).last?.mentions?.first?.userID == person.userID)
-        #expect(cedar.mentionsOfMe.isEmpty)
+        #expect(cedar.mentionsOfMe.map(\.messageID) == [MessageID("m1-r2")])
+        #expect(harbor.mentionsOfMe.isEmpty)
     }
 
     @Test("Graph channel mentions keep the user's ID, HTML, and thread destination")

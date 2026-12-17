@@ -77,6 +77,13 @@ public struct Conversation: Equatable, Sendable, Identifiable, Codable {
     public var id: ConversationKey { key }
     public var chatID: ChatID { key.chatID }
     public var isMeeting: Bool { kind == .group && (chatID.rawValue.contains("meeting_") || subtitle == "Meeting chat") }
+    var usesSenderNames: Bool?
+
+    static func groupTitle(_ names: [String]) -> String {
+        let suffix = names.count > 3 ? " +\(names.count - 3)" : ""
+        return names.prefix(3).joined(separator: ", ") + suffix
+    }
+
     public let kind: ConversationKind
     public var title: String
     public var subtitle: String?

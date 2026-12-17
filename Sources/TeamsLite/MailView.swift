@@ -156,10 +156,10 @@ struct MailView: View {
                     .fill(message.isRead ? Color.clear : TeamsPalette.brand)
                     .frame(width: 3, height: 48)
 
-                AvatarBadgeView(
-                    name: displayName,
-                    size: 28,
-                    tint: message.isRead ? .secondary : TeamsPalette.brand
+                ProfileAvatar(
+                    workspace: workspace,
+                    userID: workspace.contactID(for: sent ? message.to.first?.address : message.from.address),
+                    name: displayName, size: 28
                 )
 
                 VStack(alignment: .leading, spacing: 2) {
@@ -325,7 +325,8 @@ struct MailView: View {
                         }
 
                         HStack(alignment: .top, spacing: 10) {
-                            AvatarBadgeView(name: mail.from.displayText, size: 36, tint: TeamsPalette.brand)
+                            ProfileAvatar(workspace: workspace, userID: workspace.contactID(for: mail.from.address),
+                                          name: mail.from.displayText, size: 36)
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack {
                                     Text(mail.from.displayText)
