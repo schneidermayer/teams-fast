@@ -46,157 +46,77 @@ enum AppIcon {
     }
 
     private static func draw(in ctx: CGContext, size: CGFloat, paddedForDock: Bool) {
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
         let inset = paddedForDock ? size * 0.097 : 0
-        let cardRect = CGRect(x: inset, y: inset, width: size - inset * 2, height: size - inset * 2)
-        let cornerRadius = cardRect.width * 0.225
-        let cardPath = CGPath(roundedRect: cardRect, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
+        let scale = (size - 2 * inset) / 216
+        ctx.translateBy(x: inset, y: size - inset)
+        ctx.scaleBy(x: scale, y: -scale)
 
-        if paddedForDock {
+        func color(_ rgb: Int) -> CGColor {
+            CGColor(srgbRed: CGFloat(rgb >> 16) / 255, green: CGFloat(rgb >> 8 & 255) / 255,
+                    blue: CGFloat(rgb & 255) / 255, alpha: 1)
+        }
+        func rounded(_ rect: CGRect, radius: CGFloat) -> CGPath {
+            CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        }
+        func shade(_ path: CGPath, _ colors: [Int], from: CGPoint, to: CGPoint) {
+            let gradient = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      colors: colors.map(color) as CFArray, locations: nil)!
             ctx.saveGState()
-            ctx.setShadow(
-                offset: CGSize(width: 0, height: -size * 0.016),
-                blur: size * 0.036,
-                color: CGColor(red: 0.06, green: 0.07, blue: 0.22, alpha: 0.34)
-            )
-            ctx.addPath(cardPath)
-            ctx.setFillColor(CGColor(red: 0.24, green: 0.25, blue: 0.56, alpha: 1))
-            ctx.fillPath()
+            ctx.addPath(path)
+            ctx.clip()
+            ctx.drawLinearGradient(gradient, start: from, end: to,
+                                   options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
             ctx.restoreGState()
         }
 
-        ctx.saveGState()
-        ctx.addPath(cardPath)
-        ctx.clip()
-
-        let bgColors = [
-            CGColor(red: 0.23, green: 0.24, blue: 0.56, alpha: 1), // #3B3D8F
-            CGColor(red: 0.36, green: 0.38, blue: 0.78, alpha: 1), // #5B61C7
-            CGColor(red: 0.44, green: 0.47, blue: 0.86, alpha: 1), // #7078DB
-        ] as CFArray
-        if let gradient = CGGradient(colorsSpace: colorSpace, colors: bgColors, locations: [0, 0.58, 1]) {
-            ctx.drawLinearGradient(
-                gradient,
-                start: CGPoint(x: cardRect.minX, y: cardRect.maxY),
-                end: CGPoint(x: cardRect.maxX, y: cardRect.minY),
-                options: []
-            )
+        let base = CGMutablePath()
+        base.move(to: CGPoint(x: 108, y: 0))
+        var corner = CGAffineTransform.identity
+        for _ in 0..<4 {
+            base.addLine(to: CGPoint(x: 143, y: 0), transform: corner)
+            base.addCurve(to: CGPoint(x: 201, y: 15), control1: CGPoint(x: 174, y: 0),
+                          control2: CGPoint(x: 188, y: 2), transform: corner)
+            base.addCurve(to: CGPoint(x: 216, y: 73), control1: CGPoint(x: 214, y: 28),
+                          control2: CGPoint(x: 216, y: 42), transform: corner)
+            corner = corner.translatedBy(x: 216, y: 0).rotated(by: .pi / 2)
         }
-
-        let sheenColors = [
-            CGColor(red: 1, green: 1, blue: 1, alpha: 0.16),
-            CGColor(red: 1, green: 1, blue: 1, alpha: 0.0),
-        ] as CFArray
-        if let sheen = CGGradient(colorsSpace: colorSpace, colors: sheenColors, locations: [0, 1]) {
-            ctx.drawLinearGradient(
-                sheen,
-                start: CGPoint(x: cardRect.midX, y: cardRect.maxY),
-                end: CGPoint(x: cardRect.midX, y: cardRect.midY),
-                options: []
-            )
-        }
-
-        let u = cardRect.width
-        let ox = cardRect.minX
-        let oy = cardRect.minY
-
-        drawTeammate(
-            in: ctx,
-            headCenter: CGPoint(x: ox + u * 0.78, y: oy + u * 0.68),
-            headRadius: u * 0.088,
-            bodyRect: CGRect(x: ox + u * 0.65, y: oy + u * 0.24, width: u * 0.25, height: u * 0.31),
-            bodyRadius: u * 0.095,
-            fill: CGColor(red: 0.68, green: 0.71, blue: 0.98, alpha: 0.85)
-        )
-
-        drawTeammate(
-            in: ctx,
-            headCenter: CGPoint(x: ox + u * 0.60, y: oy + u * 0.71),
-            headRadius: u * 0.112,
-            bodyRect: CGRect(x: ox + u * 0.41, y: oy + u * 0.19, width: u * 0.36, height: u * 0.37),
-            bodyRadius: u * 0.115,
-            fill: CGColor(red: 0.51, green: 0.55, blue: 0.94, alpha: 1)
-        )
-
-        let tileRect = CGRect(x: ox + u * 0.115, y: oy + u * 0.245, width: u * 0.47, height: u * 0.47)
-        let tileRadius = tileRect.width * 0.22
-        let tilePath = CGPath(roundedRect: tileRect, cornerWidth: tileRadius, cornerHeight: tileRadius, transform: nil)
-
+        base.closeSubpath()
         ctx.saveGState()
-        ctx.setShadow(
-            offset: CGSize(width: u * 0.015, height: -u * 0.025),
-            blur: u * 0.055,
-            color: CGColor(red: 0.09, green: 0.10, blue: 0.32, alpha: 0.48)
-        )
-        ctx.addPath(tilePath)
-        ctx.setFillColor(CGColor(red: 0.28, green: 0.30, blue: 0.71, alpha: 1))
+        if paddedForDock {
+            ctx.setShadow(offset: CGSize(width: 0, height: -size * 0.012),
+                          blur: size * 0.025, color: CGColor(gray: 0, alpha: 0.24))
+        }
+        ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+        ctx.addPath(base)
         ctx.fillPath()
         ctx.restoreGState()
 
-        ctx.saveGState()
-        ctx.addPath(tilePath)
-        ctx.clip()
-        let tileColors = [
-            CGColor(red: 0.34, green: 0.36, blue: 0.79, alpha: 1),
-            CGColor(red: 0.25, green: 0.27, blue: 0.64, alpha: 1),
-        ] as CFArray
-        if let tileGrad = CGGradient(colorsSpace: colorSpace, colors: tileColors, locations: [0, 1]) {
-            ctx.drawLinearGradient(
-                tileGrad,
-                start: CGPoint(x: tileRect.minX, y: tileRect.maxY),
-                end: CGPoint(x: tileRect.maxX, y: tileRect.minY),
-                options: []
-            )
-        }
-        ctx.restoreGState()
+        let back = rounded(CGRect(x: 114, y: 92, width: 72, height: 97), radius: 28)
+        shade(back, [0x54ECA2, 0x00BA80, 0x00695D], from: CGPoint(x: 188, y: 95), to: CGPoint(x: 128, y: 165))
 
-        ctx.addPath(tilePath)
-        ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.22))
-        ctx.setLineWidth(max(1, u * 0.008))
-        ctx.strokePath()
+        let front = CGMutablePath()
+        front.move(to: CGPoint(x: 41, y: 106))
+        front.addArc(tangent1End: CGPoint(x: 41, y: 81), tangent2End: CGPoint(x: 66, y: 81), radius: 25)
+        front.addLine(to: CGPoint(x: 102, y: 81))
+        front.addArc(tangent1End: CGPoint(x: 127, y: 81), tangent2End: CGPoint(x: 127, y: 106), radius: 25)
+        front.addLine(to: CGPoint(x: 127, y: 159))
+        front.addCurve(to: CGPoint(x: 157, y: 189), control1: CGPoint(x: 127, y: 176), control2: CGPoint(x: 140, y: 189))
+        front.addLine(to: CGPoint(x: 85, y: 189))
+        front.addArc(tangent1End: CGPoint(x: 41, y: 189), tangent2End: CGPoint(x: 41, y: 145), radius: 44)
+        front.closeSubpath()
+        shade(front, [0x69F1CE, 0x30DB97, 0x00A779], from: CGPoint(x: 64, y: 85), to: CGPoint(x: 108, y: 189))
 
-        let tW = tileRect.width * 0.56
-        let tH = tileRect.height * 0.58
-        let barThick = tileRect.width * 0.145
-        let barRadius = barThick * 0.34
-        let topBar = CGRect(
-            x: tileRect.midX - tW * 0.5,
-            y: tileRect.midY + tH * 0.5 - barThick,
-            width: tW,
-            height: barThick
-        )
-        let stem = CGRect(
-            x: tileRect.midX - barThick * 0.5,
-            y: tileRect.midY - tH * 0.5,
-            width: barThick,
-            height: tH - barThick * 0.35
-        )
-        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.98))
-        ctx.addPath(CGPath(roundedRect: topBar, cornerWidth: barRadius, cornerHeight: barRadius, transform: nil))
-        ctx.addPath(CGPath(roundedRect: stem, cornerWidth: barRadius, cornerHeight: barRadius, transform: nil))
-        ctx.fillPath()
+        let largeHead = CGPath(ellipseIn: CGRect(x: 62, y: 22, width: 54, height: 54), transform: nil)
+        shade(largeHead, [0x86F6CE, 0x36DE9F, 0x00AD76], from: CGPoint(x: 71, y: 28), to: CGPoint(x: 105, y: 74))
+        let smallHead = CGPath(ellipseIn: CGRect(x: 127, y: 38, width: 48, height: 49), transform: nil)
+        shade(smallHead, [0x64E9B7, 0x17CF99, 0x008575], from: CGPoint(x: 137, y: 40), to: CGPoint(x: 163, y: 87))
 
-        ctx.restoreGState()
-    }
-
-    private static func drawTeammate(
-        in ctx: CGContext,
-        headCenter: CGPoint,
-        headRadius: CGFloat,
-        bodyRect: CGRect,
-        bodyRadius: CGFloat,
-        fill: CGColor
-    ) {
-        ctx.setFillColor(fill)
-        let headRect = CGRect(
-            x: headCenter.x - headRadius,
-            y: headCenter.y - headRadius,
-            width: headRadius * 2,
-            height: headRadius * 2
-        )
-        ctx.fillEllipse(in: headRect)
-        let bodyPath = CGPath(roundedRect: bodyRect, cornerWidth: bodyRadius, cornerHeight: bodyRadius, transform: nil)
-        ctx.addPath(bodyPath)
-        ctx.fillPath()
+        let tile = rounded(CGRect(x: 27, y: 103, width: 70, height: 70), radius: 14)
+        shade(tile, [0x10C690, 0x008664, 0x00473E], from: CGPoint(x: 31, y: 103), to: CGPoint(x: 91, y: 173))
+        ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+        ctx.fill(CGRect(x: 47.5, y: 119, width: 29, height: 7))
+        ctx.fill(CGRect(x: 58, y: 124, width: 8, height: 33))
     }
 }

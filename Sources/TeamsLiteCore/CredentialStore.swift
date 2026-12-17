@@ -55,7 +55,14 @@ public enum CredentialStoreError: Error, Equatable, Sendable, LocalizedError {
 public protocol CredentialStore: Sendable {
     func save(_ credentials: StoredAccountCredentials) throws
     func load(for accountID: AccountID) throws -> StoredAccountCredentials?
+    func reload(for accountID: AccountID) throws -> StoredAccountCredentials?
     func delete(for accountID: AccountID) throws
+}
+
+public extension CredentialStore {
+    func reload(for accountID: AccountID) throws -> StoredAccountCredentials? {
+        try load(for: accountID)
+    }
 }
 
 public final class KeychainCredentialStore: CredentialStore, Sendable {
@@ -137,24 +144,41 @@ public final class KeychainCredentialStore: CredentialStore, Sendable {
 
 public final class InMemoryCredentialStore: CredentialStore, Sendable {
     private let storage = OSAllocatedUnfairLock<[AccountID: StoredAccountCredentials]>(initialState: [:])
+    private let backing: (any CredentialStore)?
 
-    public init() {}
+    public init(backedBy backing: (any CredentialStore)? = nil) {
+        self.backing = backing
+    }
 
     public func save(_ credentials: StoredAccountCredentials) throws {
-        storage.withLock { map in
+        try storage.withLock { map in
+            try backing?.save(credentials)
             map[credentials.accountID] = credentials
         }
     }
 
     public func load(for accountID: AccountID) throws -> StoredAccountCredentials? {
-        storage.withLock { map in
-            map[accountID]
+        try read(accountID, fresh: false)
+    }
+
+    public func reload(for accountID: AccountID) throws -> StoredAccountCredentials? {
+        try read(accountID, fresh: true)
+    }
+
+    private func read(_ accountID: AccountID, fresh: Bool) throws -> StoredAccountCredentials? {
+        try storage.withLock { map in
+            if let cached = map[accountID], !fresh || backing == nil { return cached }
+            map[accountID] = nil
+            guard let saved = try backing?.reload(for: accountID), saved.accountID == accountID else { return nil }
+            map[accountID] = saved
+            return saved
         }
     }
 
     public func delete(for accountID: AccountID) throws {
-        _ = storage.withLock { map in
+        try storage.withLock { map in
             map.removeValue(forKey: accountID)
+            try backing?.delete(for: accountID)
         }
     }
 }

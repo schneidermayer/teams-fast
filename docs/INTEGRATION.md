@@ -9,6 +9,10 @@ In the [installed app](../README.md), choose **Accounts → Connect Work Account
 
 Search uses loaded data. Keychain holds credentials. Account settings, drafts, messages, calendar and mail are stored under `~/Library/Application Support/teams-lite`. Removing the account deletes its local data.
 
+## Keychain
+
+The installer reuses the app’s signing identity. After switching from an ad-hoc build, choose [Always Allow](https://support.apple.com/guide/mac-help/kychn002/mac) for teams-lite in the macOS prompt to remember access. To change the signing certificate, set `TEAMS_LITE_SIGNING_IDENTITY` when installing.
+
 ## Permissions
 
 The default sign-in uses the Teams desktop public client and an unofficial native chat protocol. Other features use the account’s existing [delegated Graph grants](https://learn.microsoft.com/en-us/entra/identity-platform/scopes-oidc#the-default-scope). Tenant restrictions apply. Missing directory access can limit names, photos and @mentions.

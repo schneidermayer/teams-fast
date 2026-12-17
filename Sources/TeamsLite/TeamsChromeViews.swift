@@ -101,7 +101,7 @@ struct TeamsAppRailView: View {
                     .font(.system(size: 17))
                     .frame(height: 21)
                     .overlay(alignment: .topTrailing) {
-                        CountBadge(count: badge, color: .red).offset(x: 13, y: -4)
+                        CountBadge(count: badge, color: .red).fixedSize().offset(x: 13, y: -4)
                     }
                 Text(title).font(.system(size: 10.5, weight: selected ? .semibold : .medium))
             }

@@ -18,7 +18,7 @@ struct TeamsLiteApp: App {
     @State private var coordinator: AppCoordinator
 
     init() {
-        let credentialStore = KeychainCredentialStore()
+        let credentialStore = InMemoryCredentialStore(backedBy: KeychainCredentialStore())
         let appSupport = FileAccountCacheStore.defaultApplicationSupportDirectory()
         let cacheStore = FileAccountCacheStore(baseDirectory: appSupport)
         let accountRegistry = FileAccountRegistryStore(baseDirectory: appSupport)

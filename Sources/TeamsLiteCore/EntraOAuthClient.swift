@@ -432,7 +432,10 @@ public struct EntraOAuthClient: Sendable {
         fallbackRefreshToken: String? = nil,
         fallbackScopes: [String] = []
     ) -> StoredAccountCredentials {
-        let expiresAt = tokenResponse.expiresIn.map { now().addingTimeInterval(TimeInterval($0)) }
+        // Match the whole-second ISO 8601 dates stored in Keychain.
+        let expiresAt = tokenResponse.expiresIn.map {
+            Date(timeIntervalSince1970: floor(now().timeIntervalSince1970) + Double($0))
+        }
         let resolvedScopes: [String]
         if let scopeString = tokenResponse.scope?.trimmingCharacters(in: .whitespacesAndNewlines), !scopeString.isEmpty {
             resolvedScopes = scopeString.split(whereSeparator: \.isWhitespace).map(String.init)
@@ -677,7 +680,7 @@ public actor RefreshingGraphTokenProvider: GraphTokenProvider {
                     configuration: requestConfiguration
                 )
                 // An account removed or replaced during a refresh must stay removed.
-                guard try store.load(for: accountID) == credentials else { throw CancellationError() }
+                guard try store.reload(for: accountID) == credentials else { throw CancellationError() }
                 let access = response.accessToken.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !access.isEmpty else { throw ChatServiceError.unavailable("Missing access token.") }
                 if graph {

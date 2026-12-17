@@ -105,7 +105,23 @@ if [[ -n "$ENTRA_CLIENT_ID" ]]; then
     plutil -insert TeamsLiteEntraClientID -string "$ENTRA_CLIENT_ID" "$STAGE_APP/Contents/Info.plist"
 fi
 
-codesign --force --deep --sign - "$STAGE_APP"
+# Keychain recognizes signed updates by their designated requirement.
+SIGNER="${TEAMS_LITE_SIGNING_IDENTITY:-}"
+if [[ -z "$SIGNER" && -d "$DEST_APP" ]]; then
+    SIGNER=$(codesign -dv --verbose=2 "$DEST_APP" 2>&1 | sed -n 's/^Authority=//p' | head -1 || true)
+fi
+if [[ -z "$SIGNER" ]]; then
+    SIGNER=$(security find-identity -v -p codesigning | awk '
+        /"Apple Development: / && !dev {dev = $2}
+        /"Developer ID Application: / && !dist {dist = $2}
+        END {print dev ? dev : dist}')
+fi
+if [[ -z "$SIGNER" ]]; then
+    echo "No signing identity found. Keychain may ask again after each ad-hoc build." >&2
+    SIGNER=-
+fi
+codesign --force --timestamp=none --sign "$SIGNER" "$STAGE_APP"
+codesign --verify --strict "$STAGE_APP"
 
 # Gracefully replace any already running instance of teams-lite.
 if pgrep -x "$APP_NAME" >/dev/null 2>&1; then
