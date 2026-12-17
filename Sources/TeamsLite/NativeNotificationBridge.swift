@@ -5,10 +5,12 @@ import UserNotifications
 @MainActor
 final class NativeNotificationBridge: NSObject, NotificationDelivering, UNUserNotificationCenterDelegate {
     private weak var coordinator: AppCoordinator?
+    private let showWindow: () -> Void
     private let isBundledApp: Bool
 
-    init(coordinator: AppCoordinator) {
+    init(coordinator: AppCoordinator, showWindow: @escaping () -> Void) {
         self.coordinator = coordinator
+        self.showWindow = showWindow
         self.isBundledApp = Bundle.main.bundleIdentifier != nil && Bundle.main.bundleURL.pathExtension == "app"
         super.init()
         if isBundledApp {
@@ -43,8 +45,18 @@ final class NativeNotificationBridge: NSObject, NotificationDelivering, UNUserNo
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
         let userInfo = response.notification.request.content.userInfo
         guard let destination = DestinationNotificationCodec.decode(from: userInfo) else { return }
-        await coordinator?.openDestination(destination)
+        await open(destination)
+    }
+
+    @discardableResult
+    func open(_ destination: Destination) -> Bool {
+        guard let coordinator, coordinator.openDestination(destination) else { return false }
+        coordinator.isQuickSwitcherPresented = false
+        coordinator.isMessageSearchPresented = false
+        showWindow()
+        return true
     }
 }

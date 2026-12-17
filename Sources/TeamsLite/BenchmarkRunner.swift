@@ -23,6 +23,10 @@ enum BenchmarkRunner {
 
     static func run(idleSeconds: Int) {
         let executablePath = CommandLine.arguments[0]
+        if CommandLine.arguments.contains("--check") {
+            checkPerformance(executablePath)
+            return
+        }
 
         guard let oneSession = runChildSession(executablePath: executablePath, mode: "single", idleSeconds: idleSeconds),
               let twoSessions = runChildSession(executablePath: executablePath, mode: "dual", idleSeconds: idleSeconds)
@@ -32,6 +36,62 @@ enum BenchmarkRunner {
         }
 
         printReport(oneSession: oneSession, twoSessions: twoSessions, idleSeconds: idleSeconds)
+    }
+
+    private static func checkPerformance(_ executablePath: String) {
+        var sessions: [SessionMetrics] = []
+        var history: [Double] = []
+        for _ in 0..<3 {
+            guard let run = runChildSession(executablePath: executablePath, mode: "dual", idleSeconds: 0),
+                  run.accounts == 2, run.conversations == 48, run.totalMessages == 5_760 else {
+                fputs("Expected both accounts with 48 conversations and 5,760 messages.\n", stderr)
+                exit(1)
+            }
+            sessions.append(run)
+            history.append(measureLongHistory())
+        }
+
+        print("Offline release checks · median of 3 runs")
+        var failed = false
+        func check(_ label: String, _ samples: [Double], limit: Double) {
+            let median = samples.sorted()[1]
+            let passed = samples.allSatisfy { $0.isFinite && $0 > 0 } && median <= limit
+            print("\(passed ? "PASS" : "FAIL") \(label) \(String(format: "%.2f", median)) / \(limit)")
+            failed = failed || !passed
+        }
+        check("Launch to layout (ms)", sessions.map { $0.startupMs ?? 0 }, limit: 1_250)
+        check("Chat switch p95 (ms)", sessions.map(\.switchP95Ms), limit: 160)
+        check("Search (ms)", sessions.map(\.searchMs), limit: 15)
+        check("Physical footprint (MiB)", sessions.map(\.physicalFootprintMB), limit: 160)
+        check("Load and index 10,000 messages (ms)", history, limit: 3_000)
+        if failed { exit(1) }
+    }
+
+    private static func measureLongHistory() -> Double {
+        let seeds = DemoFixtures.makeBenchmarkSeeds(single: true, conversationsPerAccount: 1, messagesPerConversation: 10_000)
+        let (app, _) = AppCoordinator.makeCoordinator(from: seeds)
+        let workspace = app.orderedWorkspaces[0]
+        let chat = ChatID("general")
+        let start = ContinuousClock.now
+        runAsyncSynchronously {
+            await app.loadAll()
+            while workspace.hasMoreMessages(for: chat) {
+                let count = workspace.messages(for: chat).count
+                await workspace.loadOlderMessages(for: chat)
+                guard workspace.messages(for: chat).count > count else {
+                    fputs("History pagination stalled.\n", stderr)
+                    exit(1)
+                }
+            }
+        }
+        let timeline = workspace.timelineSnapshot(for: chat)
+        guard timeline.rows.count == 10_000, timeline.rowIndexByMessageID.count == 10_000 else {
+            fputs("Expected a complete 10,000-message timeline.\n", stderr)
+            exit(1)
+        }
+        let elapsed = durationMs(ContinuousClock.now - start)
+        app.removeAccount(workspace.accountID)
+        return elapsed
     }
 
     static func runSingleProcessSession(mode: String, idleSeconds: Int) {
@@ -145,8 +205,12 @@ enum BenchmarkRunner {
         let p95Ms = percentile(switchSamplesMs, p: 0.95)
 
         let searchStart = clock.now
-        _ = coordinator.searchMessages(matching: "isolated workspace", scope: .allWorkspaces, limit: 60)
+        let results = coordinator.searchMessages(matching: "isolated workspace", scope: .allWorkspaces, limit: 60)
         let searchMs = durationMs(clock.now - searchStart)
+        guard results.count == 60 else {
+            fputs("Expected 60 benchmark search results.\n", stderr)
+            exit(1)
+        }
 
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
         let footprintMB = currentPhysicalFootprintMB()
@@ -163,9 +227,9 @@ enum BenchmarkRunner {
             idleCPUPercent = nil
         }
 
-        let totalConversations = seeds.reduce(0) { $0 + $1.conversations.count }
-        let totalMessages = seeds.reduce(0) { acc, seed in
-            acc + seed.messagesByChat.values.reduce(0) { $0 + $1.count }
+        let totalConversations = coordinator.orderedWorkspaces.reduce(0) { $0 + $1.conversations.count }
+        let totalMessages = coordinator.orderedWorkspaces.reduce(0) { acc, workspace in
+            acc + workspace.messagesByChat.values.reduce(0) { $0 + $1.count }
         }
 
         for accountID in coordinator.accountOrder {

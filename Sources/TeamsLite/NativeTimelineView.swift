@@ -19,7 +19,7 @@ struct NativeTimelineView: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
+        let scroll = TimelineScrollView()
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.backgroundColor = TeamsPalette.cardNS
@@ -82,6 +82,7 @@ struct NativeTimelineView: NSViewRepresentable {
             let search = previous?.scrollTargetToken != next.scrollTargetToken
             guard changed || highlight || jump || search else { return }
 
+            (table.enclosingScrollView as? TimelineScrollView)?.dismissActions()
             adjustingScroll = true
             defer { adjustingScroll = false }
             let oldTop = table.rows(in: table.visibleRect).location
@@ -139,6 +140,7 @@ struct NativeTimelineView: NSViewRepresentable {
 
         @objc private func scrolled() {
             guard !adjustingScroll, let table, let view else { return }
+            (table.enclosingScrollView as? TimelineScrollView)?.dismissActions()
             let rect = table.visibleRect
             let first = table.rows(in: rect).location
             guard rows.indices.contains(first) else { return }
@@ -157,6 +159,7 @@ struct NativeTimelineView: NSViewRepresentable {
         @objc private func resized() {
             guard let table, let size = table.enclosingScrollView?.contentSize, size.width > 0,
                   size != viewport else { return }
+            (table.enclosingScrollView as? TimelineScrollView)?.dismissActions()
             let wasAdjusting = adjustingScroll
             adjustingScroll = true
             defer { adjustingScroll = wasAdjusting }
@@ -197,6 +200,80 @@ struct NativeTimelineView: NSViewRepresentable {
             cell.configure(rows[row], layout: layout(for: row), view: view)
             return cell
         }
+    }
+}
+
+// A single overlay above the clip view can cross row boundaries, including compact messages.
+@MainActor
+final class TimelineScrollView: NSScrollView {
+    private weak var activeCell: MessageCell?
+    private var actions: ReactionBar?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .inVisibleRect, .activeInKeyWindow],
+            owner: self
+        ))
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func mouseEntered(with event: NSEvent) {
+        updateHover(at: convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        updateHover(at: convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if actions?.isPicking != true { dismissActions() }
+    }
+
+    func updateHover(at point: NSPoint) {
+        if let actions {
+            if actions.frame.insetBy(dx: -3, dy: -3).contains(point) || actions.isPicking {
+                actions.highlight(at: actions.convert(point, from: self))
+                return
+            }
+            actions.highlight(at: nil)
+            // A short bubble can be narrower than the pointer's path to the farthest emoji.
+            if let activeCell, let bubble = activeCell.bubble, bubble.width < actions.frame.width {
+                let anchor = convert(bubble, from: activeCell)
+                if anchor.union(actions.frame).contains(point) { return }
+            }
+        }
+        guard let table = documentView as? NSTableView else { return }
+        let row = table.row(at: table.convert(point, from: self))
+        guard row >= 0, let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? MessageCell,
+              let bubble = cell.bubble, bubble.insetBy(dx: -5, dy: -3).contains(cell.convert(point, from: self)) else {
+            dismissActions()
+            return
+        }
+        guard activeCell !== cell else { return }
+        dismissActions()
+        guard let bar = cell.makeActions() else { return }
+        let anchor = table.convert(bubble, from: cell)
+        let viewport = table.visibleRect
+        var rect = bar.bounds
+        let leading = cell.outgoing ? viewport.minX + 8 : anchor.minX
+        rect.origin.x = min(viewport.maxX - rect.width - 8, max(leading, anchor.maxX - rect.width))
+        rect.origin.y = anchor.minY - rect.height + 5
+        if rect.minY < viewport.minY + 2 {
+            rect.origin.y = min(anchor.maxY - 5, viewport.maxY - rect.height - 2)
+        }
+        bar.frame = convert(rect, from: table)
+        addSubview(bar, positioned: .above, relativeTo: contentView)
+        activeCell = cell
+        actions = bar
+    }
+
+    func dismissActions() {
+        actions?.dismissPicker()
+        actions?.removeFromSuperview()
+        actions = nil
+        activeCell = nil
     }
 }
 
@@ -294,12 +371,11 @@ private final class MessageCell: NSTableCellView {
 
     private let header = NSTextField(labelWithString: "")
     private let body = NSTextField(wrappingLabelWithString: "")
-    private let add = NSButton()
     private let reply = NSButton()
     private let meeting = NSButton()
     private var chips: [NSButton] = []
-    private var quickReactions: NSHostingView<ReactionPicker>?
-    private var picker: NSPopover?
+    var bubble: NSRect? { layoutInfo?.bubble }
+    var outgoing: Bool { layoutInfo?.outgoing == true }
     private var row: TimelineRow?
     weak var coordinator: NativeTimelineView.Coordinator?
     private var timeline: NativeTimelineView? { coordinator?.view }
@@ -320,23 +396,14 @@ private final class MessageCell: NSTableCellView {
         body.allowsEditingTextAttributes = true
         body.maximumNumberOfLines = 0
         body.lineBreakMode = .byWordWrapping
-        addTrackingArea(NSTrackingArea(
-            rect: .zero, options: [.mouseEnteredAndExited, .inVisibleRect, .activeInKeyWindow],
-            owner: self
-        ))
         addSubview(header)
         addSubview(body)
-        for button in [add, reply, meeting] {
+        for button in [reply, meeting] {
             button.isBordered = false
             button.font = .systemFont(ofSize: 12, weight: .medium)
             button.target = self
             addSubview(button)
         }
-        add.image = NSImage(systemSymbolName: "face.smiling", accessibilityDescription: "Add reaction")
-        add.imagePosition = .imageOnly
-        add.contentTintColor = .secondaryLabelColor
-        add.toolTip = "Add reaction"
-        add.action = #selector(addReaction)
         reply.contentTintColor = TeamsPalette.brandNS
         reply.action = #selector(replyInThread)
         meeting.title = "Join meeting"
@@ -351,9 +418,6 @@ private final class MessageCell: NSTableCellView {
     override func prepareForReuse() {
         super.prepareForReuse()
         photoTask?.cancel()
-        picker?.close()
-        picker = nil
-        quickReactions?.isHidden = true
         coordinator = nil
         row = nil
         photo = nil
@@ -392,12 +456,9 @@ private final class MessageCell: NSTableCellView {
             reply.isHidden = true
         }
         let bubble = layout.bubble
-        add.isHidden = !writable
-        add.frame = NSRect(x: layout.outgoing ? bubble.minX - 28 : bubble.maxX + 2,
-                           y: bubble.minY + 4, width: 26, height: 24)
         meeting.isHidden = row.meetingURL == nil
         meeting.frame = NSRect(x: bubble.minX + 12, y: bubble.maxY - 30, width: 112, height: 24)
-        configureChips(message.reactions, layout: layout, currentUser: view.workspace.profile.userID)
+        configureChips(message.reactions, layout: layout, currentUser: view.workspace.profile.userID, writable: writable)
         photoTask?.cancel()
         photo = nil
         needsDisplay = true
@@ -486,7 +547,7 @@ private final class MessageCell: NSTableCellView {
         }
     }
 
-    private func configureChips(_ reactions: [MessageReaction], layout: MessageLayout, currentUser: UserID) {
+    private func configureChips(_ reactions: [MessageReaction], layout: MessageLayout, currentUser: UserID, writable: Bool) {
         while chips.count < reactions.count {
             let button = NSButton(title: "", target: self, action: #selector(toggleChip))
             button.isBordered = false
@@ -502,7 +563,7 @@ private final class MessageCell: NSTableCellView {
             let reaction = reactions[i]
             let mine = reaction.contains(userID: currentUser)
             chip.tag = i
-            chip.isEnabled = !add.isHidden
+            chip.isEnabled = writable
             let count = reaction.count > 99 ? "99+" : String(reaction.count)
             chip.title = reaction.count == 1 ? reaction.emoji : "\(reaction.emoji) \(count)"
             let names = reaction.reactors.map { $0.userID == currentUser ? "You" : $0.displayName }.joined(separator: ", ")
@@ -514,41 +575,6 @@ private final class MessageCell: NSTableCellView {
             chip.layer?.borderWidth = 1
             chip.frame = layout.chipFrames[i]
         }
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        guard let layoutInfo, !add.isHidden else { return }
-        let beside = layoutInfo.outgoing ? add.frame.minX : bounds.width - add.frame.maxX
-        let above = header.frame.width - header.intrinsicContentSize.width - 12
-        let useHeader = above >= 168
-        let count = useHeader ? 6 : min(6, Int((beside - 8) / 28))
-        guard count > 0, let control = reactionPicker(quickCount: count) else { return }
-        let strip: NSHostingView<ReactionPicker>
-        if let quickReactions {
-            strip = quickReactions
-            strip.rootView = control
-        } else {
-            strip = NSHostingView(rootView: control)
-            strip.sizingOptions = []
-            addSubview(strip)
-            quickReactions = strip
-        }
-        let width = CGFloat(count * 28)
-        let x: CGFloat
-        if useHeader {
-            let start = layoutInfo.outgoing ? layoutInfo.bubble.minX : layoutInfo.bubble.maxX - width
-            let left = layoutInfo.outgoing ? header.frame.minX : header.frame.maxX - above
-            x = min(max(start, left), left + above - width)
-        } else {
-            x = layoutInfo.outgoing ? add.frame.minX - width : add.frame.maxX
-        }
-        let y = useHeader ? header.frame.midY : add.frame.midY
-        strip.frame = NSRect(x: x, y: y - 14, width: width, height: 28)
-        strip.isHidden = false
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        quickReactions?.isHidden = true
     }
 
     @objc private func replyInThread() {
@@ -565,28 +591,24 @@ private final class MessageCell: NSTableCellView {
         timeline.workspace.toggleReaction(emoji: message.reactions[sender.tag].emoji, on: message.messageID, in: message.key.chatID)
     }
 
-    @objc private func addReaction() {
-        guard let content = reactionPicker(quickCount: 0) else { return }
-        picker?.close()
-        let popover = NSPopover()
-        popover.behavior = .transient
-        popover.animates = false
-        let host = NSHostingController(rootView: content)
-        popover.contentViewController = host
-        popover.contentSize = host.view.fittingSize
-        picker = popover
-        popover.show(relativeTo: add.bounds, of: add, preferredEdge: .maxY)
-    }
-
-    private func reactionPicker(quickCount: Int) -> ReactionPicker? {
+    func makeActions() -> ReactionBar? {
         guard let message = row?.message, message.key.conversationKey == timeline?.conversation.key,
-              let workspace = timeline?.workspace else { return nil }
+              let workspace = timeline?.workspace, workspace.canSend(in: message.key.chatID) else { return nil }
         let selected = message.reactions.filter { $0.contains(userID: workspace.profile.userID) }.map(\.emoji)
         let key = message.key
-        return ReactionPicker(quickCount: quickCount, selected: Set(selected)) { [weak self, weak workspace] emoji in
-            guard let self, let workspace, self.timeline?.workspace === workspace, self.row?.id == key else { return }
-            self.picker?.close()
-            workspace.toggleReaction(emoji: emoji, on: key.messageID, in: key.chatID)
+        return ReactionBar(selected: Set(selected), canReply: !reply.isHidden) { [weak self, weak workspace] action in
+            guard let self, let workspace, !workspace.isSignedOut, self.timeline?.workspace === workspace,
+                  self.row?.id == key, self.timeline?.conversation.key == key.conversationKey else { return }
+            (self.enclosingScrollView as? TimelineScrollView)?.dismissActions()
+            switch action {
+            case .react(let emoji):
+                workspace.toggleReaction(emoji: emoji, on: key.messageID, in: key.chatID)
+            case .reply:
+                self.replyInThread()
+            case .copy:
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(message.body, forType: .string)
+            }
         }
     }
 }

@@ -52,6 +52,13 @@ enum SnapshotRenderer {
             RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         }
 
+        if section == .chat, let scroll = hostingView.firstSubview(TimelineScrollView.self),
+           let table = scroll.documentView as? NSTableView, table.numberOfRows > 0 {
+            let post = table.rect(ofRow: 0)
+            scroll.updateHover(at: scroll.convert(NSPoint(x: post.midX, y: post.midY), from: table))
+            hostingView.layoutSubtreeIfNeeded()
+        }
+
         guard let rep = hostingView.bitmapImageRepForCachingDisplay(in: hostingView.bounds) else {
             fputs("SnapshotRenderer: failed to allocate bitmap representation.\n", stderr)
             return false
@@ -76,5 +83,15 @@ enum SnapshotRenderer {
             fputs("SnapshotRenderer: failed to write file: \(error)\n", stderr)
             return false
         }
+    }
+}
+
+extension NSView {
+    func firstSubview<T: NSView>(_ type: T.Type) -> T? {
+        if let match = self as? T { return match }
+        for view in subviews {
+            if let match = view.firstSubview(type) { return match }
+        }
+        return nil
     }
 }

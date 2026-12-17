@@ -1,0 +1,36 @@
+name: macOS tests
+on:
+  pull_request:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      ui:
+        description: Run native UI tests
+        type: boolean
+        default: false
+      performance:
+        description: Run offline performance checks
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: swift test
+      - if: github.event_name == 'push' || inputs.ui
+        run: TEAMS_LITE_UI_TESTS=1 swift test --filter TeamsLiteUITests
+      - if: github.event_name == 'push' || inputs.performance
+        run: ./scripts/check-performance.sh

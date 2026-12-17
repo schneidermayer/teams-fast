@@ -23,5 +23,10 @@ let package = Package(
             name: "TeamsLiteCoreTests",
             dependencies: ["TeamsLiteCore"]
         ),
+        .testTarget(
+            name: "TeamsLiteUITests",
+            dependencies: ["TeamsLite", "TeamsLiteCore"],
+            resources: [.copy("Reference")]
+        ),
     ]
 )

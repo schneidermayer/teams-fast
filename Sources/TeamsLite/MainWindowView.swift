@@ -61,9 +61,6 @@ struct MainWindowView: View {
             }
             .frame(width: 0, height: 0)
         )
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
-            coordinator.orderedWorkspaces.forEach { $0.flushDrafts() }
-        }
         .sheet(isPresented: $coordinator.isConnectAccountPresented) {
             ConnectWorkAccountSheet(coordinator: coordinator)
         }

@@ -2,19 +2,40 @@ import AppKit
 import SwiftUI
 import TeamsLiteCore
 
+@MainActor
 final class TeamsLiteAppDelegate: NSObject, NSApplicationDelegate {
+    weak var coordinator: AppCoordinator?
+    var showWindow: (() -> Void)?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.setActivationPolicy(.regular)
         NSApplication.shared.applicationIconImage = AppIcon.image(size: 512, paddedForDock: true)
+        guard let coordinator else { return }
+        Task {
+            for workspace in coordinator.orderedWorkspaces where coordinator.isDemoAccount(workspace.accountID) {
+                await workspace.loadInitial()
+            }
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard !flag, let showWindow else { return true }
+        showWindow()
+        return false
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        coordinator?.orderedWorkspaces.forEach { $0.flushDrafts() }
     }
 }
 
 struct TeamsLiteApp: App {
     @NSApplicationDelegateAdaptor(TeamsLiteAppDelegate.self) private var appDelegate
+    @Environment(\.openWindow) private var openWindow
     @State private var coordinator: AppCoordinator
 
     init() {
@@ -42,17 +63,21 @@ struct TeamsLiteApp: App {
             }
         }
 
-        coordinator.setNotificationDeliverer(NativeNotificationBridge(coordinator: coordinator))
         _coordinator = State(initialValue: coordinator)
+        appDelegate.coordinator = coordinator
+        coordinator.setNotificationDeliverer(NativeNotificationBridge(coordinator: coordinator) { [weak appDelegate] in
+            appDelegate?.showWindow?()
+        })
     }
 
     var body: some Scene {
-        WindowGroup("teams-lite") {
+        Window("teams-lite", id: "main") {
             MainWindowView(coordinator: coordinator)
                 .frame(minWidth: 860, minHeight: 560)
-                .task {
-                    for workspace in coordinator.orderedWorkspaces where coordinator.isDemoAccount(workspace.accountID) {
-                        await workspace.loadInitial()
+                .onAppear {
+                    appDelegate.showWindow = { [openWindow] in
+                        openWindow(id: "main")
+                        NSApplication.shared.activate()
                     }
                 }
         }
@@ -64,9 +89,15 @@ struct TeamsLiteApp: App {
 }
 
 struct TeamsLiteCommands: Commands {
+    @Environment(\.openWindow) private var openWindow
     let coordinator: AppCoordinator
 
     var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("Show teams-lite") { openWindow(id: "main") }
+                .keyboardShortcut("n", modifiers: .command)
+        }
+
         CommandGroup(replacing: .appTermination) {
             Button(AppVersion.quitMenuTitle()) {
                 NSApplication.shared.terminate(nil)
