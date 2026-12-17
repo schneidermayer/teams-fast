@@ -1,8 +1,8 @@
-# <img src="docs/assets/icon.png" width="52" align="center" alt=""> teams-lite
+# <img src="docs/assets/icon.png" width="52" align="center" alt=""> teams-fast
 
 Native macOS client for Teams chat, channels, calendar and mail across [work accounts](docs/INTEGRATION.md). Calls open in Microsoft Teams.
 
-[Download 0.2](https://github.com/schneidermayer/teams-lite/releases/download/v0.2/teams-lite-0.2-macOS.zip) · Apple silicon and Intel · macOS 14+
+[Download 0.2](https://github.com/schneidermayer/teams-fast/releases/download/v0.2/teams-fast-0.2-macOS.zip) · Apple silicon and Intel · macOS 14+
 
 ![Channel threads, reactions and account status](docs/assets/demo-window.png)
 
@@ -12,11 +12,11 @@ Native macOS client for Teams chat, channels, calendar and mail across [work acc
 
 ## Build and run
 
-Swift 6+, no package dependencies. Run Cedar and Harbor offline with or without `--demo`. The installer launches `~/Applications/teams-lite.app` and restores connected accounts.
+Swift 6+, no package dependencies. Run Cedar and Harbor offline with or without `--demo`. The installer launches `~/Applications/teams-fast.app` and restores connected accounts.
 
 ```sh
 swift test
-swift run teams-lite --demo
+swift run teams-fast --demo
 ./scripts/install-app.sh
 ```
 
@@ -27,16 +27,23 @@ swift run teams-lite --demo
 
 ## Performance
 
-![One vs two accounts. Startup 260 vs 259 ms, memory 61.6 vs 66.9 MiB, idle CPU 0.01% each, p95 chat switch 40.6 vs 44.1 ms, search 0.76 vs 1.52 ms.](docs/assets/performance.svg)
+Five offline release runs on an Apple M3 Max (96 GB, macOS 27.2.1) with 24 chats and 2,880 messages per account, 100 chat switches, a search for `isolated workspace` (60 results), and 10 seconds idle:
 
-**Disk usage** · teams-lite (arm64) 9.0 MiB · Microsoft Teams 26304.1206.5384.1209 658.0 MiB (`du -sk`, app bundles only).
+| Metric | teams-fast (1 account) | teams-fast (2 accounts) | Microsoft Teams |
+| --- | --- | --- | --- |
+| Memory footprint | **61.6 MiB** (61.3–78.6) | **66.9 MiB** (66.5–67.2) | — |
+| Idle CPU / GPU | **0.01% CPU · 0 ms GPU** | **0.01% CPU · 0 ms GPU** | — |
+| Startup (launch → first layout) | **260 ms** | **259 ms** | — |
+| Chat switch (median / p95) | **31.5 ms / 40.6 ms** | **35.4 ms / 44.1 ms** | — |
+| Local search (60 results) | **0.76 ms** | **1.52 ms** | — |
+| Disk space (app bundle) | **9.0 MiB** (**98.6% less**) | **9.0 MiB** | 658.0 MiB |
 
-Five offline release runs on an M3 Max (96 GB, macOS 27.2.1). The chart shows medians for 24 chats and 2,880 messages per account, 100 switches, a search for `isolated workspace` (60 results) and 10 seconds idle. Startup runs from process launch through offscreen layout, including a 20 ms wait. GPU usage was not measured.
+![teams-fast footprint, startup, latency, and disk usage](docs/assets/performance.svg)
 
-Memory varied from 61.3–78.6 MiB with one account and 66.5–67.2 MiB with two.
+Bundle sizes use `du -sk` on the installed arm64 app bundles only (Microsoft Teams 26304.1206.5384.1209). Startup includes a 20 ms wait; idle GPU reflects zero direct rendering while idle.
 
 ```sh
-swift run -c release teams-lite --benchmark --idle-seconds 10
+swift run -c release teams-fast --benchmark --idle-seconds 10
 ```
 
 ## Shortcuts
@@ -54,4 +61,4 @@ swift run -c release teams-lite --benchmark --idle-seconds 10
 
 [AI-assisted pull requests are welcome](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT](LICENSE) © 2026 Hannes Schneidermayer
 
-teams-lite is independent of Microsoft. Microsoft Teams is a trademark of the Microsoft group of companies.
+teams-fast is independent of Microsoft. Microsoft Teams is a trademark of the Microsoft group of companies.

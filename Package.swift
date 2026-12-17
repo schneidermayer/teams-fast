@@ -3,29 +3,29 @@
 import PackageDescription
 
 let package = Package(
-    name: "teams-lite",
+    name: "teams-fast",
     platforms: [
         .macOS(.v14),
     ],
     products: [
-        .executable(name: "teams-lite", targets: ["TeamsLite"]),
-        .library(name: "TeamsLiteCore", targets: ["TeamsLiteCore"]),
+        .executable(name: "teams-fast", targets: ["TeamsFast"]),
+        .library(name: "TeamsFastCore", targets: ["TeamsFastCore"]),
     ],
     targets: [
         .target(
-            name: "TeamsLiteCore"
+            name: "TeamsFastCore"
         ),
         .executableTarget(
-            name: "TeamsLite",
-            dependencies: ["TeamsLiteCore"]
+            name: "TeamsFast",
+            dependencies: ["TeamsFastCore"]
         ),
         .testTarget(
-            name: "TeamsLiteCoreTests",
-            dependencies: ["TeamsLiteCore"]
+            name: "TeamsFastCoreTests",
+            dependencies: ["TeamsFastCore"]
         ),
         .testTarget(
-            name: "TeamsLiteUITests",
-            dependencies: ["TeamsLite", "TeamsLiteCore"],
+            name: "TeamsFastUITests",
+            dependencies: ["TeamsFast", "TeamsFastCore"],
             resources: [.copy("Reference")]
         ),
     ]

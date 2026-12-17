@@ -4,15 +4,17 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
-APP_NAME="teams-lite"
+APP_NAME="teams-fast"
+# Keep bundle ID so existing Keychain grants stay valid across the rename.
 BUNDLE_ID="com.inndevs.teams-lite"
 INSTALL_DIR="$HOME/Applications"
 DEST_APP="$INSTALL_DIR/${APP_NAME}.app"
+LEGACY_APP="$INSTALL_DIR/teams-lite.app"
 
 # Public Entra client ID only. Never embed a secret.
-ENTRA_CLIENT_ID="${TEAMS_LITE_ENTRA_CLIENT_ID:-}"
+ENTRA_CLIENT_ID="${TEAMS_FAST_ENTRA_CLIENT_ID:-}"
 if [[ -n "$ENTRA_CLIENT_ID" && ! "$ENTRA_CLIENT_ID" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]]; then
-    echo "Error: TEAMS_LITE_ENTRA_CLIENT_ID must be an application ID in UUID format." >&2
+    echo "Error: TEAMS_FAST_ENTRA_CLIENT_ID must be an application ID in UUID format." >&2
     exit 1
 fi
 
@@ -89,6 +91,7 @@ cat > "$STAGE_APP/Contents/Info.plist" <<EOF
             <string>${BUNDLE_ID}.oauth</string>
             <key>CFBundleURLSchemes</key>
             <array>
+                <string>teamsfast</string>
                 <string>teamslite</string>
             </array>
         </dict>
@@ -102,11 +105,11 @@ cat > "$STAGE_APP/Contents/Info.plist" <<EOF
 EOF
 
 if [[ -n "$ENTRA_CLIENT_ID" ]]; then
-    plutil -insert TeamsLiteEntraClientID -string "$ENTRA_CLIENT_ID" "$STAGE_APP/Contents/Info.plist"
+    plutil -insert TeamsFastEntraClientID -string "$ENTRA_CLIENT_ID" "$STAGE_APP/Contents/Info.plist"
 fi
 
 # Keychain recognizes signed updates by their designated requirement.
-SIGNER="${TEAMS_LITE_SIGNING_IDENTITY:-}"
+SIGNER="${TEAMS_FAST_SIGNING_IDENTITY:-}"
 if [[ -z "$SIGNER" && -d "$DEST_APP" ]]; then
     SIGNER=$(codesign -dv --verbose=2 "$DEST_APP" 2>&1 | sed -n 's/^Authority=//p' | head -1 || true)
 fi
@@ -123,22 +126,24 @@ fi
 codesign --force --timestamp=none --sign "$SIGNER" "$STAGE_APP"
 codesign --verify --strict "$STAGE_APP"
 
-if pgrep -x "$APP_NAME" >/dev/null 2>&1; then
-    osascript -e "tell application id \"${BUNDLE_ID}\" to quit" >/dev/null 2>&1 || true
-    for _ in {1..15}; do
-        if ! pgrep -x "$APP_NAME" >/dev/null 2>&1; then
-            break
+for proc in teams-lite "$APP_NAME"; do
+    if pgrep -x "$proc" >/dev/null 2>&1; then
+        osascript -e "tell application id \"${BUNDLE_ID}\" to quit" >/dev/null 2>&1 || true
+        for _ in {1..15}; do
+            if ! pgrep -x "$proc" >/dev/null 2>&1; then
+                break
+            fi
+            sleep 0.2
+        done
+        if pgrep -x "$proc" >/dev/null 2>&1; then
+            pkill -x "$proc" || true
+            sleep 0.3
         fi
-        sleep 0.2
-    done
-    if pgrep -x "$APP_NAME" >/dev/null 2>&1; then
-        pkill -x "$APP_NAME" || true
-        sleep 0.3
     fi
-fi
+done
 
 mkdir -p "$INSTALL_DIR"
-rm -rf "$DEST_APP"
+rm -rf "$LEGACY_APP" "$DEST_APP"
 mv "$STAGE_APP" "$DEST_APP"
 touch "$DEST_APP"
 

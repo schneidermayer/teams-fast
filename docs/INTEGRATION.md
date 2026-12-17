@@ -7,13 +7,13 @@ Choose **Accounts → Connect Work Account (Preview)** for each organization. Gu
 - **Keep green** requests [Available](https://learn.microsoft.com/en-us/graph/manage-presence-state) while the app runs. Manual status, Busy and Do not disturb take priority. Switching accounts keeps it running. Turn it off to clear the session or quit and let it expire within five minutes.
 - **Calendar** invitations and RSVPs can notify attendees. **Mail** marks opened messages read when editing is enabled. Check the active Teams account before joining a call.
 
-Keychain stores credentials. Removing an account deletes its local data in `~/Library/Application Support/teams-lite`. The installer reuses the app’s signing identity unless you set `TEAMS_LITE_SIGNING_IDENTITY`.
+Keychain stores credentials. Removing an account deletes its local data in `~/Library/Application Support/teams-fast`. The installer reuses the app’s signing identity unless you set `TEAMS_FAST_SIGNING_IDENTITY`.
 
 ## Permissions
 
 Default sign-in uses the Teams desktop public client, an unofficial chat protocol and existing [Graph permissions](https://learn.microsoft.com/en-us/entra/identity-platform/scopes-oidc#the-default-scope). Your organization may restrict features.
 
-For a [custom Entra app](https://learn.microsoft.com/en-us/entra/identity-platform/scenario-desktop-app-configuration), register `teamslite://auth/callback` as the desktop redirect. Enter the public client ID under **Sign-in settings** or set `TEAMS_LITE_ENTRA_CLIENT_ID` during installation. Reconnect after permission changes.
+For a [custom Entra app](https://learn.microsoft.com/en-us/entra/identity-platform/scenario-desktop-app-configuration), register `teamslite://auth/callback` as the desktop redirect. Enter the public client ID under **Sign-in settings** or set `TEAMS_FAST_ENTRA_CLIENT_ID` during installation. Reconnect after permission changes.
 
 | Feature | Delegated Graph access | With editing enabled |
 | --- | --- | --- |

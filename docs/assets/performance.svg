@@ -1,55 +1,37 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="930" height="320" viewBox="0 0 930 320" role="img" aria-labelledby="title description">
-  <title id="title">Offline performance of teams-lite</title>
-  <desc id="description">One vs two accounts. Launch to first layout 260 ms vs 259 ms, Memory footprint 61.6 MiB vs 66.9 MiB, Idle CPU 0.01% vs 0.01%, Chat switch (median) 31.5 ms vs 35.4 ms, Chat switch (p95) 40.6 ms vs 44.1 ms, Local search 0.76 ms vs 1.52 ms.</desc>
-  <rect width="930" height="320" fill="#f6f7fc" rx="14"/>
-  <g font-family="-apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif" font-size="16" fill="#272944">
-    <rect x="25" y="21" width="14" height="14" rx="4" fill="#5155b8"/>
-    <text x="49" y="34">1 account</text>
-    <rect x="154" y="21" width="14" height="14" rx="4" fill="#007c70"/>
-    <text x="178" y="34">2 accounts</text>
-    <text x="903" y="34" text-anchor="end" fill="#515572">Lower is better</text>
-    <path d="M310 58v240M620 58v240M24 176h880" stroke="#dadcec"/>
-    <g transform="translate(25 79)">
-      <text font-weight="600">Launch to first layout</text>
-      <rect y="17" width="154.0" height="16" rx="4" fill="#5155b8"/>
-      <text x="167" y="31">260 ms</text>
-      <rect y="50" width="153.6" height="16" rx="4" fill="#007c70"/>
-      <text x="167" y="64">259 ms</text>
-    </g>
-    <g transform="translate(335 79)">
-      <text font-weight="600">Memory footprint</text>
-      <rect y="17" width="141.8" height="16" rx="4" fill="#5155b8"/>
-      <text x="167" y="31">61.6 MiB</text>
-      <rect y="50" width="154.0" height="16" rx="4" fill="#007c70"/>
-      <text x="167" y="64">66.9 MiB</text>
-    </g>
-    <g transform="translate(645 79)">
-      <text font-weight="600">Idle CPU</text>
-      <rect y="17" width="154.0" height="16" rx="4" fill="#5155b8"/>
-      <text x="167" y="31">0.01%</text>
-      <rect y="50" width="154.0" height="16" rx="4" fill="#007c70"/>
-      <text x="167" y="64">0.01%</text>
-    </g>
-    <g transform="translate(25 209)">
-      <text font-weight="600">Chat switch (median)</text>
-      <rect y="17" width="137.3" height="16" rx="4" fill="#5155b8"/>
-      <text x="167" y="31">31.5 ms</text>
-      <rect y="50" width="154.0" height="16" rx="4" fill="#007c70"/>
-      <text x="167" y="64">35.4 ms</text>
-    </g>
-    <g transform="translate(335 209)">
-      <text font-weight="600">Chat switch (p95)</text>
-      <rect y="17" width="141.9" height="16" rx="4" fill="#5155b8"/>
-      <text x="167" y="31">40.6 ms</text>
-      <rect y="50" width="154.0" height="16" rx="4" fill="#007c70"/>
-      <text x="167" y="64">44.1 ms</text>
-    </g>
-    <g transform="translate(645 209)">
-      <text font-weight="600">Local search</text>
-      <rect y="17" width="77.0" height="16" rx="4" fill="#5155b8"/>
-      <text x="167" y="31">0.76 ms</text>
-      <rect y="50" width="154.0" height="16" rx="4" fill="#007c70"/>
-      <text x="167" y="64">1.52 ms</text>
-    </g>
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="218" viewBox="0 0 560 218" role="img" aria-labelledby="title">
+  <title id="title">teams-fast footprint, startup, latency, and disk usage</title>
+  <rect width="560" height="218" rx="12" fill="#0f171a"/>
+  <g font-family="-apple-system, BlinkMacSystemFont, system-ui, sans-serif" font-size="13" fill="#e6f0f2">
+    <text x="20" y="28" font-weight="600" fill="#5be3b5">teams-fast</text>
+    <text x="540" y="28" text-anchor="end" font-size="11" fill="#8ca3ab">Apple M3 Max · 1 vs 2 accounts</text>
+
+    <text x="20" y="60">Memory footprint</text>
+    <rect x="165" y="49" width="240" height="12" rx="4" fill="#1e2d33"/>
+    <rect x="165" y="49" width="60" height="12" rx="4" fill="#35ce91"/>
+    <text x="540" y="60" text-anchor="end" font-weight="600" fill="#5be3b5">61.6 / 66.9 MiB</text>
+
+    <text x="20" y="88">Idle CPU / GPU</text>
+    <rect x="165" y="77" width="240" height="12" rx="4" fill="#1e2d33"/>
+    <rect x="165" y="77" width="4" height="12" rx="2" fill="#35ce91"/>
+    <text x="540" y="88" text-anchor="end" font-weight="600" fill="#5be3b5">0.01% · 0 ms</text>
+
+    <text x="20" y="116">Startup (launch→layout)</text>
+    <rect x="165" y="105" width="240" height="12" rx="4" fill="#1e2d33"/>
+    <rect x="165" y="105" width="52" height="12" rx="4" fill="#52b8f5"/>
+    <text x="540" y="116" text-anchor="end" font-weight="600">260 / 259 ms</text>
+
+    <text x="20" y="144">Switch p95 / Search</text>
+    <rect x="165" y="133" width="240" height="12" rx="4" fill="#1e2d33"/>
+    <rect x="165" y="133" width="28" height="12" rx="4" fill="#52b8f5"/>
+    <text x="540" y="144" text-anchor="end" font-weight="600">40.6 ms · 0.76 ms</text>
+
+    <text x="20" y="176">App bundle (fast)</text>
+    <rect x="165" y="165" width="240" height="12" rx="4" fill="#1e2d33"/>
+    <rect x="165" y="165" width="4" height="12" rx="2" fill="#35ce91"/>
+    <text x="540" y="176" text-anchor="end" font-weight="600" fill="#5be3b5">9.0 MiB</text>
+
+    <text x="20" y="200" fill="#8ca3ab">Microsoft Teams</text>
+    <rect x="165" y="189" width="240" height="10" rx="3" fill="#6b8599"/>
+    <text x="540" y="200" text-anchor="end" fill="#8ca3ab">658.0 MiB</text>
   </g>
 </svg>

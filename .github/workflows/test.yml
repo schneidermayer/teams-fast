@@ -31,6 +31,6 @@ jobs:
           persist-credentials: false
       - run: swift test
       - if: github.event_name == 'push' || inputs.ui
-        run: TEAMS_LITE_UI_TESTS=1 swift test --filter TeamsLiteUITests
+        run: TEAMS_FAST_UI_TESTS=1 swift test --filter TeamsFastUITests
       - if: github.event_name == 'push' || inputs.performance
         run: ./scripts/check-performance.sh
