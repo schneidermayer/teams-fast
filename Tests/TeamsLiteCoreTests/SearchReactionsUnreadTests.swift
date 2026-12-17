@@ -140,7 +140,7 @@ struct SearchReactionsUnreadTests {
             eventID: EventID("react-1"),
             sessionGeneration: cedar.sessionGeneration
         )
-        await cedarService.emitRawEvent(validEvent) // duplicate
+        await cedarService.emitRawEvent(validEvent)
         for _ in 0..<20 {
             let msg = cedar.messages(for: general).first(where: { $0.messageID == m1 })
             if msg?.reactions.contains(where: { $0.emoji == "🙏" }) == true { break }
@@ -160,7 +160,6 @@ struct SearchReactionsUnreadTests {
         let cedar = try #require(coordinator.orderedWorkspaces.first)
         let harbor = try #require(coordinator.orderedWorkspaces.last)
 
-        // Cedar starts on dm-elena (0 unread). Unreads: grp-release (1), #general (2). Harbor: #general (1).
         let first = try #require(coordinator.navigateToUnread())
         #expect(first.accountID == cedar.accountID)
         #expect(first.chatID == ChatID("grp-release"))

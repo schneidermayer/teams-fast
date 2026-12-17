@@ -900,8 +900,6 @@ public final class AccountWorkspace: Identifiable {
         }
     }
 
-    // MARK: - Private Helpers
-
     private var initialChatID: ChatID? {
         conversations.first { $0.kind != .channel && !$0.isMeeting }?.chatID ?? conversations.first?.chatID
     }

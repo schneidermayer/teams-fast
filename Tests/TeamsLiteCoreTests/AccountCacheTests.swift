@@ -84,9 +84,9 @@ struct AccountCacheTests {
 
         let anchorDate = DemoFixtures.baseDate
         let policy = CacheRetentionPolicy(
-            maxMessageAge: 3600,     // 1 hour
+            maxMessageAge: 3600,
             maxMessagesPerChat: 2,
-            maxCacheAge: 7200        // 2 hours
+            maxCacheAge: 7200
         )
         let store = FileAccountCacheStore(baseDirectory: tempDir, retentionPolicy: policy, now: { anchorDate })
 

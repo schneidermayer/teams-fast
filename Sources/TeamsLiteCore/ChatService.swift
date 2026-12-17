@@ -50,13 +50,11 @@ public protocol ChatService: Sendable {
     func sendReply(_ command: SendReplyCommand) async throws -> ChatMessage
     func toggleReaction(_ command: ToggleReactionCommand) async throws -> ChatMessage
 
-    // Calendar
     func listCalendarEvents(accountID: AccountID, sessionGeneration: SessionGeneration, from: Date, to: Date) async throws -> [CalendarEvent]
     func respondToCalendarEvent(accountID: AccountID, sessionGeneration: SessionGeneration, eventID: CalendarEventID, response: CalendarResponseStatus) async throws
     func createCalendarEvent(_ request: CreateCalendarEventRequest) async throws -> CalendarEvent
     func deleteCalendarEvent(accountID: AccountID, sessionGeneration: SessionGeneration, eventID: CalendarEventID) async throws
 
-    // Mail
     func listMailFolders(accountID: AccountID, sessionGeneration: SessionGeneration) async throws -> [MailFolder]
     func listMailMessages(accountID: AccountID, sessionGeneration: SessionGeneration, folderID: MailFolderID, nextPage: URL?) async throws -> MailPage
     func setMailRead(accountID: AccountID, sessionGeneration: SessionGeneration, messageID: MailMessageID, isRead: Bool) async throws -> MailMessage

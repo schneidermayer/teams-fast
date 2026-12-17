@@ -9,7 +9,7 @@ BUNDLE_ID="com.inndevs.teams-lite"
 INSTALL_DIR="$HOME/Applications"
 DEST_APP="$INSTALL_DIR/${APP_NAME}.app"
 
-# A build can carry its own public Entra registration. Never embed a client secret.
+# Public Entra client ID only. Never embed a secret.
 ENTRA_CLIENT_ID="${TEAMS_LITE_ENTRA_CLIENT_ID:-}"
 if [[ -n "$ENTRA_CLIENT_ID" && ! "$ENTRA_CLIENT_ID" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]]; then
     echo "Error: TEAMS_LITE_ENTRA_CLIENT_ID must be an application ID in UUID format." >&2
@@ -123,7 +123,6 @@ fi
 codesign --force --timestamp=none --sign "$SIGNER" "$STAGE_APP"
 codesign --verify --strict "$STAGE_APP"
 
-# Gracefully replace any already running instance of teams-lite.
 if pgrep -x "$APP_NAME" >/dev/null 2>&1; then
     osascript -e "tell application id \"${BUNDLE_ID}\" to quit" >/dev/null 2>&1 || true
     for _ in {1..15}; do

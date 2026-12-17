@@ -118,7 +118,6 @@ struct PaginationAndRegistryTests {
         #expect(!rawRegistryText.contains("secret-access-token-xyz"))
         #expect(!rawRegistryText.contains("secret-refresh-token-xyz"))
 
-        // Simulate a fresh launch with the same stores.
         let requestCountBeforeRestore = transport.recordedRequests().count
         let coordinator2 = AppCoordinator(
             credentialStore: credStore,

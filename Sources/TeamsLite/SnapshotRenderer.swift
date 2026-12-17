@@ -46,7 +46,7 @@ enum SnapshotRenderer {
         hostingView.frame = rect
         window.contentView = hostingView
 
-        // Pump the run loop briefly so SwiftUI and NSTableView complete layout and observation passes.
+        // Wait for SwiftUI and NSTableView to finish layout.
         for _ in 0..<6 {
             hostingView.layoutSubtreeIfNeeded()
             hostingView.displayIfNeeded()

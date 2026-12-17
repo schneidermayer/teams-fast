@@ -56,7 +56,7 @@ public actor TeamsNativeChatService: ChatService {
             guard let next = Self.nextPage(response.metadata, after: url) else { break }
             url = next
         }
-        // A sparse roster can still be resolved from another conversation on the same account.
+        // Fill roster gaps from this account’s other chats.
         rosters.removeAll(keepingCapacity: true)
         for chat in conversations {
             if !chat.roster.isEmpty { cacheRoster(chat) }

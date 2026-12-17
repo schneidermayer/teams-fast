@@ -746,7 +746,7 @@ public actor GraphChatService: ChatService {
         )
         if let replyID = command.replyToMessageID {
             let url = try endpoint(["me", "messages", replyID.rawValue, "reply"])
-            // Keep the edited subject and all recipients shown in the compose sheet, including Reply All.
+            // Preserve subject and recipient edits on replies.
             _ = try await sendRequest("POST", url: url, body: ["message": message])
         } else {
             let url = try endpoint(["me", "sendMail"])
@@ -1148,7 +1148,6 @@ private struct GraphSendMessageRequest: Encodable {
     let mentions: [GraphMentionDTO]?
 }
 
-// Calendar DTOs
 private struct GraphDateTimeDTO: Codable { let dateTime: String?; let timeZone: String? }
 private struct GraphLocationDTO: Codable { let displayName: String? }
 private struct GraphEmailAddressDTO: Codable { let name: String?; let address: String? }
@@ -1186,7 +1185,6 @@ private struct GraphCreateEventRequest: Encodable {
     let onlineMeetingProvider: String?
 }
 
-// Mail DTOs
 private struct GraphMailFolderDTO: Decodable {
     let id: String
     let displayName: String?

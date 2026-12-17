@@ -5,7 +5,7 @@ public struct Mention: Identifiable, Equatable, Codable, Sendable {
     public let displayName: String
     public var id: UserID { userID }
     public var text: String { "@" + displayName }
-    // Character offset in the plain draft distinguishes people with the same name.
+    // Draft offsets distinguish identical names.
     var offset: Int?
 
     public init(userID: UserID, displayName: String) {

@@ -236,7 +236,7 @@ public extension AccountWorkspace {
             if isDemoService {
                 mailByFolder[sentFolderID, default: []].insert(sent, at: 0)
             } else {
-                // Graph accepts mail asynchronously and returns no message ID. Only expose real Sent Items.
+                // Graph returns no sent ID. Wait for Sent Items.
                 mailByFolder[sentFolderID] = nil
                 mailNextPage[sentFolderID] = nil
                 if selectedMailFolderID == sentFolderID { selectMailFolder(sentFolderID) }

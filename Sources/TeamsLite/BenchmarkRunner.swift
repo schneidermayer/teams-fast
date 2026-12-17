@@ -139,7 +139,7 @@ enum BenchmarkRunner {
         _ = coordinator.searchMessages(matching: "isolated workspace", scope: .allWorkspaces, limit: 60)
         let searchMs = durationMs(clock.now - searchStart)
 
-        // Drain pending run-loop autorelease work before sampling steady-state physical footprint.
+        // Let pending autoreleases drain before measuring memory.
         RunLoop.main.run(until: Date())
         let footprintMB = currentPhysicalFootprintMB()
 

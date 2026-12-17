@@ -368,7 +368,7 @@ public actor DemoChatService: ChatService {
         return sent
     }
 
-    // MARK: - Deterministic Demo & Test Controls
+    // MARK: - Test controls
 
     public func setUnavailable(
         _ unavailable: Bool,

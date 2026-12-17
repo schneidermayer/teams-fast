@@ -10,34 +10,34 @@ enum TeamsPalette {
     }
 
     static let brandNS = dynamic(
-        light: NSColor(red: 0.357, green: 0.373, blue: 0.780, alpha: 1), // #5B5FC7
-        dark: NSColor(red: 0.498, green: 0.522, blue: 0.961, alpha: 1)   // #7F85F5
+        light: NSColor(red: 0.357, green: 0.373, blue: 0.780, alpha: 1),
+        dark: NSColor(red: 0.498, green: 0.522, blue: 0.961, alpha: 1)
     )
     static let brandTintNS = dynamic(
-        light: NSColor(red: 0.910, green: 0.922, blue: 0.980, alpha: 1), // #E8EBFA
-        dark: NSColor(red: 0.169, green: 0.180, blue: 0.290, alpha: 1)   // #2B2E4A
+        light: NSColor(red: 0.910, green: 0.922, blue: 0.980, alpha: 1),
+        dark: NSColor(red: 0.169, green: 0.180, blue: 0.290, alpha: 1)
     )
     static let chromeNS = dynamic(
-        light: NSColor(red: 0.922, green: 0.922, blue: 0.933, alpha: 1), // #EBEBEE
-        dark: NSColor(red: 0.110, green: 0.110, blue: 0.122, alpha: 1)   // #1C1C1F
+        light: NSColor(red: 0.922, green: 0.922, blue: 0.933, alpha: 1),
+        dark: NSColor(red: 0.110, green: 0.110, blue: 0.122, alpha: 1)
     )
     static let sidebarNS = dynamic(
-        light: NSColor(red: 0.961, green: 0.961, blue: 0.969, alpha: 1), // #F5F5F7
-        dark: NSColor(red: 0.141, green: 0.141, blue: 0.153, alpha: 1)   // #242427
+        light: NSColor(red: 0.961, green: 0.961, blue: 0.969, alpha: 1),
+        dark: NSColor(red: 0.141, green: 0.141, blue: 0.153, alpha: 1)
     )
     static let canvasNS = dynamic(
-        light: NSColor(red: 0.961, green: 0.961, blue: 0.969, alpha: 1), // #F5F5F7
-        dark: NSColor(red: 0.122, green: 0.122, blue: 0.133, alpha: 1)   // #1F1F22
+        light: NSColor(red: 0.961, green: 0.961, blue: 0.969, alpha: 1),
+        dark: NSColor(red: 0.122, green: 0.122, blue: 0.133, alpha: 1)
     )
     static let cardNS = dynamic(
         light: NSColor.white,
-        dark: NSColor(red: 0.165, green: 0.165, blue: 0.180, alpha: 1)   // #2A2A2E
+        dark: NSColor(red: 0.165, green: 0.165, blue: 0.180, alpha: 1)
     )
     static let cardBorderNS = dynamic(
         light: NSColor.black.withAlphaComponent(0.08),
         dark: NSColor.white.withAlphaComponent(0.10)
     )
-    static let presenceOnlineNS = NSColor(red: 0.075, green: 0.631, blue: 0.055, alpha: 1) // #13A10E
+    static let presenceOnlineNS = NSColor(red: 0.075, green: 0.631, blue: 0.055, alpha: 1)
 
     static var brand: Color { Color(nsColor: brandNS) }
     static var brandTint: Color { Color(nsColor: brandTintNS) }

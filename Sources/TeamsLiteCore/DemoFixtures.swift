@@ -99,8 +99,6 @@ public enum DemoFixtures {
         )
     }
 
-    // MARK: - Private Builders
-
     private static func makeCedarSeed(profile: AccountProfile) -> AccountSeed {
         let accountID = profile.id
         let dmElena = ChatID("dm-elena")

@@ -20,7 +20,7 @@ public struct ToggleReactionCommand: Equatable, Sendable {
     public let messageID: MessageID
     public let emoji: String
     public let reactor: ReactionReactor
-    /// The displayed message before the optimistic update, including its thread and reactions.
+    /// Pre-update message with its thread and reactions.
     public let snapshot: ChatMessage?
 
     public init(
