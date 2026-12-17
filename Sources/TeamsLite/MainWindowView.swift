@@ -31,6 +31,7 @@ struct MainWindowView: View {
 
                     if let workspace = coordinator.selectedWorkspace {
                         sectionContent(for: workspace)
+                            .id(ObjectIdentifier(workspace))
                     } else {
                         ContentUnavailableView(
                             "No Active Workspace",

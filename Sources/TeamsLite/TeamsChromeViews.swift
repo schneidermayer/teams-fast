@@ -80,6 +80,7 @@ struct TeamsTopBarView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .disabled(workspace.isRefreshing)
                 .help("Refresh \(workspace.profile.displayName) (⌘R)")
                 .accessibilityLabel("Refresh \(workspace.profile.displayName)")
 

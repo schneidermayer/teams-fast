@@ -16,13 +16,13 @@ struct ConnectWorkAccountSheet: View {
     @State private var showSettings = false
     @State private var displayName = ""
     @State private var loginHint = ""
-    @State private var userDisplayName = ""
     @State private var tenantID = ""
     @State private var clientID = ""
     @State private var accessToken = ""
     @State private var includeCalendar = true
     @State private var includeMail = true
-    @State private var allowSend = false
+    @State private var includeChannels = true
+    @State private var allowSend = true
     @State private var isAuthenticating = false
     @State private var errorMessage: String?
 
@@ -55,7 +55,6 @@ struct ConnectWorkAccountSheet: View {
                     }
                 } else {
                     TextField("Workspace label", text: $displayName)
-                    TextField("Your display name (optional)", text: $userDisplayName)
                     SecureField("Delegated Graph access token", text: $accessToken)
                 }
 
@@ -66,16 +65,15 @@ struct ConnectWorkAccountSheet: View {
 
                 Divider()
 
-                if usesMicrosoftTeamsClient && authMode == .pkce {
-                    Text("Native Teams chat is read-only. Calendar, mail, and sending remain available with a custom Graph registration.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else {
-                    Toggle("Include calendar", isOn: $includeCalendar)
-                    Toggle("Include company mail", isOn: $includeMail)
-                    Toggle("Allow sending and editing", isOn: $allowSend)
-                }
+                Toggle("Include channels", isOn: $includeChannels)
+                Toggle("Include calendar", isOn: $includeCalendar)
+                Toggle("Include company mail", isOn: $includeMail)
+                Toggle("Allow sending, reactions, and editing", isOn: $allowSend)
+
+                Text("Direct and group chats are included. Your organization controls which Microsoft Graph features are available.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .textFieldStyle(.roundedBorder)
             .disabled(isAuthenticating)
@@ -192,7 +190,7 @@ struct ConnectWorkAccountSheet: View {
             clientID: clientID,
             tenantID: tenantID,
             redirectURI: selectedRedirectURI,
-            scopes: usesMicrosoftTeamsClient
+            scopes: usesMicrosoftTeamsClient && authMode == .pkce
                 ? EntraOAuthConfiguration.teamsScopes(
                     allowSend: allowSend,
                     includeCalendar: includeCalendar,
@@ -201,7 +199,8 @@ struct ConnectWorkAccountSheet: View {
                 : EntraOAuthConfiguration.scopes(
                     allowSend: allowSend,
                     includeCalendar: includeCalendar,
-                    includeMail: includeMail
+                    includeMail: includeMail,
+                    includeChannels: includeChannels
                 )
         )
         let palette: [AccountBadgeTone] = [.cobalt, .amber, .plum, .pine]
@@ -242,14 +241,11 @@ struct ConnectWorkAccountSheet: View {
                     fallbackScopes: config.scopes
                 )
             case .manualToken:
-                let trimmedName = userDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
-                profile = AccountProfile(
-                    id: accountID,
-                    displayName: label,
-                    userDisplayName: trimmedName.isEmpty ? label : trimmedName,
-                    userID: UserID("user-\(accountID.rawValue)"),
-                    tenantID: TenantID(config.tenantID),
-                    tenantName: config.tenantID,
+                profile = try await oauth.fetchAccountProfile(
+                    accountID: accountID,
+                    accessToken: accessToken.trimmingCharacters(in: .whitespacesAndNewlines),
+                    configuration: config,
+                    workspaceLabel: label,
                     badgeTone: badgeTone
                 )
                 credentials = StoredAccountCredentials(
@@ -267,7 +263,8 @@ struct ConnectWorkAccountSheet: View {
                     for: profile,
                     allowSend: allowSend,
                     includeCalendar: includeCalendar,
-                    includeMail: includeMail
+                    includeMail: includeMail,
+                    includeChannels: includeChannels
                 ),
                 credentials: credentials,
                 oauthClient: oauth

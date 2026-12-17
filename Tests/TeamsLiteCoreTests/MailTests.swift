@@ -195,6 +195,107 @@ struct MailTests {
         try await writableMail.deleteMailMessage(accountID: profile.id, sessionGeneration: SessionGeneration(1), messageID: MailMessageID("gm-100"))
     }
 
+    @Test("Live mail uses localized folders, preserves server counts, and sends the displayed reply recipients")
+    @MainActor
+    func graphWorkspaceMail() async throws {
+        let profile = DemoFixtures.makeDemoPair().cedar.profile
+        let coordinator = AppCoordinator(credentialStore: InMemoryCredentialStore())
+        let transport = MockHTTPTransport { request in
+            let url = try #require(request.url)
+            let json: String
+            switch url.lastPathComponent {
+            case "mailFolders":
+                json = """
+                {"value":[
+                    {"id":"B","displayName":"Gesendete Elemente"},
+                    {"id":"A","displayName":"Posteingang","totalItemCount":215,"unreadItemCount":85},
+                    {"id":"C","displayName":"Archiv"}
+                ]}
+                """
+            case "inbox": json = #"{"id":"A"}"#
+            case "sentitems": json = #"{"id":"B"}"#
+            case "archive": json = #"{"id":"C"}"#
+            case "messages":
+                #expect(url.path.hasSuffix("/mailFolders/A/messages"))
+                json = """
+                {"value":[{
+                    "id":"m","parentFolderId":"A","subject":"Review",
+                    "from":{"emailAddress":{"address":"sender@example.com"}},
+                    "replyTo":[{"emailAddress":{"address":"replies@example.com"}}],
+                    "ccRecipients":[{"emailAddress":{"address":"cc@example.com"}}],"isRead":false
+                }]}
+                """
+            case "m":
+                #expect(request.httpMethod == "PATCH")
+                json = #"{"id":"m","isRead":true}"#
+            case "reply":
+                let body = try #require(request.httpBody)
+                let payload = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+                let message = try #require(payload["message"] as? [String: Any])
+                #expect((message["body"] as? [String: String])?["content"] == "Edited")
+                let to = message["toRecipients"] as? [[String: [String: String]]]
+                let cc = message["ccRecipients"] as? [[String: [String: String]]]
+                #expect(to?.first?["emailAddress"]?["address"] == "replies@example.com")
+                #expect(cc?.first?["emailAddress"]?["address"] == "cc@example.com")
+                return (Data(), HTTPURLResponse(url: url, statusCode: 202, httpVersion: nil, headerFields: nil)!)
+            default: throw URLError(.badURL)
+            }
+            return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        let workspace = try coordinator.connectGraphAccount(
+            profile: profile,
+            configuration: GraphClientConfiguration(
+                clientID: "c", tenantID: profile.tenantID.rawValue, scopes: ["Mail.ReadWrite", "Mail.Send"], allowSend: true
+            ),
+            credentials: StoredAccountCredentials(
+                accountID: profile.id, tenantID: profile.tenantID, userID: profile.userID, accessToken: "token"
+            ), transport: transport
+        )
+        await workspace.loadMail()
+        #expect(workspace.selectedMailFolderID == MailFolderID("A"))
+        #expect(workspace.selectedMailFolder?.totalCount == 215)
+        #expect(workspace.totalUnreadMailCount == 85)
+        let message = try #require(workspace.selectedMailMessage)
+        #expect(await workspace.setMailRead(message.messageID, isRead: true)?.value == true)
+        #expect(workspace.totalUnreadMailCount == 84)
+        let current = try #require(workspace.selectedMailMessage)
+        var draft = MailComposeDraft.reply(to: current, replyAll: true)
+        draft.body = "Edited"
+        #expect(await workspace.sendMail(draft) != nil)
+        #expect(workspace.mailByFolder[MailFolderID("B")] == nil)
+    }
+
+    @Test("Denied mail and calendar reads are isolated from chat and sending requires its own grant")
+    @MainActor
+    func deniedOptionalPermissions() async throws {
+        let profile = DemoFixtures.makeDemoPair().cedar.profile
+        let coordinator = AppCoordinator(credentialStore: InMemoryCredentialStore())
+        let transport = MockHTTPTransport { request in
+            let url = try #require(request.url)
+            #expect(request.httpMethod == "GET")
+            let status = url.lastPathComponent == "chats" ? 200 : 403
+            return (Data(#"{"value":[]}"#.utf8), HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!)
+        }
+        let workspace = try coordinator.connectGraphAccount(
+            profile: profile,
+            configuration: GraphClientConfiguration(
+                clientID: "c", tenantID: profile.tenantID.rawValue,
+                scopes: ["Chat.ReadWrite", "Mail.ReadWrite", "Calendars.Read"], allowSend: true
+            ),
+            credentials: StoredAccountCredentials(
+                accountID: profile.id, tenantID: profile.tenantID, userID: profile.userID, accessToken: "token"
+            ), transport: transport
+        )
+        await workspace.loadInitial()
+        #expect(workspace.connectionState.isConnected)
+        #expect(workspace.calendarErrorMessage?.contains("403") == true)
+        #expect(workspace.mailErrorMessage?.contains("403") == true)
+        #expect(workspace.canEditMail)
+        #expect(!workspace.canSendMail)
+        #expect(!workspace.canEditCalendar)
+        #expect(await workspace.sendMail(MailComposeDraft(to: "to@example.com", subject: "Blocked")) == nil)
+    }
+
     @Test("Mail persists in per-account cache and is removed cleanly on account removal")
     @MainActor
     func mailCachePersistenceAndCleanup() async throws {

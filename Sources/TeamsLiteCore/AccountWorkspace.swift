@@ -28,6 +28,13 @@ public final class AccountWorkspace: Identifiable {
     public private(set) var isSignedOut: Bool = false
     public private(set) var timelineRevision: UInt64 = 0
 
+    public private(set) var channelErrorMessage: String?
+    public private(set) var isLoadingChannels = false
+    public private(set) var needsChannelRefresh = false
+    public private(set) var isRefreshing = false
+    public internal(set) var mailErrorMessage: String?
+    public internal(set) var calendarErrorMessage: String?
+
     // Calendar state
     public internal(set) var calendarEvents: [CalendarEvent] = []
     public var selectedCalendarEventID: CalendarEventID?
@@ -55,6 +62,7 @@ public final class AccountWorkspace: Identifiable {
     @ObservationIgnored private var timelineCacheByChat: [ChatID: TimelineSnapshot] = [:]
     @ObservationIgnored private var seenEventIDsByChat: [ChatID: Set<EventID>] = [:]
     @ObservationIgnored private var seenMessageIDsByChat: [ChatID: Set<MessageID>] = [:]
+    @ObservationIgnored private var pendingReactions: Set<MessageKey> = []
     @ObservationIgnored private var eventStreamTask: Task<Void, Never>?
     @ObservationIgnored var activeTasks: [UUID: Task<Bool, Never>] = [:]
 
@@ -82,6 +90,15 @@ public final class AccountWorkspace: Identifiable {
     public var isReadOnly: Bool { service.isReadOnly }
     public var supportsCalendar: Bool { service.supportsCalendar }
     public var supportsMail: Bool { service.supportsMail }
+    public var canEditCalendar: Bool { service.canEditCalendar }
+    public var canEditMail: Bool { service.canEditMail }
+    public var canSendMail: Bool { service.canSendMail }
+
+    public func canSend(in chatID: ChatID) -> Bool {
+        guard !isSignedOut, let chat = conversation(for: chatID) else { return false }
+        return chat.kind == .channel ? service.canSendChannelMessages : !isReadOnly
+    }
+
     var isDemoService: Bool { service is DemoChatService }
 
     public func hasMoreMessages(for chatID: ChatID) -> Bool {
@@ -135,8 +152,9 @@ public final class AccountWorkspace: Identifiable {
         var repliesByRoot: [MessageID: [ChatMessage]] = [:]
         topLevel.reserveCapacity(all.count)
 
+        let loadedIDs = seenMessageIDsByChat[chatID] ?? []
         for message in all {
-            if let parentID = message.parentMessageID {
+            if let parentID = message.parentMessageID, parentID != message.messageID, loadedIDs.contains(parentID) {
                 repliesByRoot[parentID, default: []].append(message)
             } else {
                 topLevel.append(message)
@@ -300,52 +318,80 @@ public final class AccountWorkspace: Identifiable {
 
     public func loadInitial() async {
         guard !isSignedOut else { return }
-        let targetAccountID = accountID
         let targetGeneration = sessionGeneration
 
         hydrateFromCacheIfAvailable(expectedGeneration: targetGeneration)
-        startEventStreamIfNeeded(generation: targetGeneration)
+        await loadWorkspace(initial: true)
+    }
 
+    private func loadWorkspace(initial: Bool) async {
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
+        let generation = sessionGeneration
+        // A denied optional Graph permission must not disconnect chat, or vice versa.
+        async let calendar: Void = loadCalendar(around: calendarFocusDate)
+        async let mail: Void = loadMail()
+        await reconnect()
+        guard !isSignedOut, sessionGeneration == generation else { return }
+        async let channels: Void = loadChannels(generation: generation)
+
+        if initial && isDemoService && connectionState.isConnected {
+            for conversation in conversations {
+                guard !isSignedOut else { return }
+                await fetchMessages(for: Destination(
+                    accountID: accountID, sessionGeneration: generation, chatID: conversation.chatID
+                ))
+            }
+        } else if let chatID = selectedConversation?.chatID, connectionState.isConnected {
+            await fetchMessages(for: Destination(accountID: accountID, sessionGeneration: generation, chatID: chatID))
+        }
+        _ = await (calendar, mail, channels)
+        persistCacheIfConfigured()
+    }
+
+    private func loadChannels(generation: SessionGeneration) async {
+        guard !isSignedOut, service.supportsChannels else { return }
+        needsChannelRefresh = false
+        isLoadingChannels = true
+        defer { isLoadingChannels = false }
         do {
-            let loadedConversations = try await service.listConversations(
-                accountID: targetAccountID,
-                sessionGeneration: targetGeneration
-            )
-            guard !isSignedOut, sessionGeneration == targetGeneration else { return }
-
-            setConversations(loadedConversations)
-            if selectedConversation == nil {
-                selectedChatID = loadedConversations.first?.chatID
+            let channels = try await service.listChannels(accountID: accountID, sessionGeneration: generation)
+            guard !isSignedOut, sessionGeneration == generation else { return }
+            channelErrorMessage = nil
+            // Prefer a native conversation when both services return the same channel.
+            var chats = conversations.filter { !GraphChatService.isChannel($0.chatID) }
+            let indices = Dictionary(uniqueKeysWithValues: chats.enumerated().map { ($0.element.chatID.rawValue, $0.offset) })
+            for channel in channels where channel.key.accountID == accountID && channel.kind == .channel {
+                let rawID = GraphChatService.channelID(channel.chatID) ?? channel.chatID.rawValue
+                if let index = indices[rawID] {
+                    let native = chats[index]
+                    chats[index] = Conversation(
+                        key: native.key, kind: .channel, title: channel.title, subtitle: channel.subtitle,
+                        participants: native.participants, lastActivityAt: native.lastActivityAt,
+                        unreadCount: native.unreadCount, lastReadMessageID: native.lastReadMessageID
+                    )
+                } else {
+                    chats.append(channel)
+                }
             }
-
-            for conversation in loadedConversations {
-                let destination = Destination(
-                    accountID: targetAccountID,
-                    sessionGeneration: targetGeneration,
-                    chatID: conversation.chatID
-                )
-                try await loadPage(for: destination)
+            setConversations(chats)
+            if selectedConversation == nil, let first = conversations.first {
+                selectedChatID = first.chatID
+                await fetchMessages(for: Destination(
+                    accountID: accountID, sessionGeneration: generation, chatID: first.chatID
+                ))
             }
-
-            connectionState = .connected
-            isLoaded = true
-            lastErrorMessage = nil
-            markFocusedConversationReadIfVisible()
-            if supportsCalendar {
-                await loadCalendar(around: calendarFocusDate)
-            }
-            if supportsMail {
-                await loadMail()
-            }
-            persistCacheIfConfigured()
         } catch {
-            handleLoadError(error, generation: targetGeneration)
+            guard !isSignedOut, sessionGeneration == generation, !(error is CancellationError) else { return }
+            channelErrorMessage = error.localizedDescription
         }
     }
 
     public func hydrateFromCacheOnly() {
         guard !isSignedOut else { return }
         hydrateFromCacheIfAvailable(expectedGeneration: sessionGeneration)
+        needsChannelRefresh = service.supportsChannels && !conversations.contains { $0.kind == .channel }
         if !conversations.isEmpty {
             isLoaded = true
         }
@@ -367,36 +413,25 @@ public final class AccountWorkspace: Identifiable {
             try await loadPage(for: destination, limit: 50, before: oldestMessageID)
             persistCacheIfConfigured()
         } catch {
-            handleLoadError(error, generation: destination.sessionGeneration)
+            handleHistoryError(error, for: destination)
         }
     }
 
     public func refresh() async {
         guard !isSignedOut else { return }
-        await reconnect()
-        if !isSignedOut, connectionState.isConnected, let chatID = selectedConversation?.chatID {
-            let destination = Destination(
-                accountID: accountID,
-                sessionGeneration: sessionGeneration,
-                chatID: chatID
-            )
-            await fetchMessages(for: destination)
-        }
-        if !isSignedOut, connectionState.isConnected {
-            if supportsCalendar { await loadCalendar(around: calendarFocusDate) }
-            if supportsMail { await loadMail() }
-        }
+        await loadWorkspace(initial: false)
     }
 
     public func selectConversation(_ chatID: ChatID, threadRootMessageID: MessageID? = nil) {
         guard !isSignedOut else { return }
         guard conversationIndexByChatID[chatID] != nil else { return }
+        if selectedChatID != chatID { lastErrorMessage = nil }
         selectedChatID = chatID
-        if let threadRootMessageID {
+        if let threadRootMessageID, isDemoService || conversation(for: chatID)?.kind == .channel {
             draftsByChat[chatID, default: DraftState()].replyingToMessageID = threadRootMessageID
         }
 
-        if messagesByChat[chatID] == nil {
+        if messagesByChat[chatID] == nil || (!isDemoService && hasMoreMessagesByChat[chatID] == nil) {
             let destination = Destination(
                 accountID: accountID,
                 sessionGeneration: sessionGeneration,
@@ -441,7 +476,7 @@ public final class AccountWorkspace: Identifiable {
 
     @discardableResult
     public func sendDraft(for chatID: ChatID) -> Task<Bool, Never>? {
-        guard !isSignedOut else { return nil }
+        guard canSend(in: chatID) else { return nil }
         let currentDraft = draft(for: chatID)
         guard !currentDraft.isEmpty else { return nil }
 
@@ -504,8 +539,9 @@ public final class AccountWorkspace: Identifiable {
         on messageID: MessageID,
         in chatID: ChatID
     ) -> Task<Bool, Never>? {
-        guard !isSignedOut else { return nil }
-        guard let message = messagesByChat[chatID]?.first(where: { $0.messageID == messageID })
+        guard canSend(in: chatID),
+              let message = messagesByChat[chatID]?.first(where: { $0.messageID == messageID }),
+              pendingReactions.insert(message.key).inserted
         else {
             return nil
         }
@@ -521,7 +557,8 @@ public final class AccountWorkspace: Identifiable {
             destination: destination,
             messageID: messageID,
             emoji: emoji,
-            reactor: reactor
+            reactor: reactor,
+            snapshot: message
         )
 
         let wasPresent = message.hasReaction(emoji, from: reactor.userID)
@@ -535,7 +572,10 @@ public final class AccountWorkspace: Identifiable {
 
         let task = Task<Bool, Never> { [weak self] in
             guard let self else { return false }
-            defer { self.activeTasks[command.id] = nil }
+            defer {
+                self.pendingReactions.remove(message.key)
+                self.activeTasks[command.id] = nil
+            }
             do {
                 let updated = try await self.service.toggleReaction(command)
                 guard !self.isSignedOut, self.sessionGeneration == destination.sessionGeneration else {
@@ -579,13 +619,18 @@ public final class AccountWorkspace: Identifiable {
             )
             guard !isSignedOut, sessionGeneration == targetGeneration else { return }
 
+            // Keep cached Graph channels available while discovery runs or fails.
+            let cachedChannels = service.supportsChannels ? conversations.filter {
+                GraphChatService.isChannel($0.chatID)
+            } : []
             setConversations(refreshed.map { conversation in
                 guard let existing = self.conversation(for: conversation.chatID) else { return conversation }
                 var updated = conversation
                 updated.unreadCount = existing.unreadCount
                 updated.lastReadMessageID = existing.lastReadMessageID
                 return updated
-            })
+            } + cachedChannels)
+            if selectedConversation == nil { selectedChatID = conversations.first?.chatID }
             connectionState = .connected
             lastErrorMessage = nil
             isLoaded = true
@@ -618,6 +663,11 @@ public final class AccountWorkspace: Identifiable {
         hasMoreMessagesByChat.removeAll()
         isLoadingOlderByChat.removeAll()
         pendingSends.removeAll()
+        pendingReactions.removeAll()
+        channelErrorMessage = nil
+        needsChannelRefresh = false
+        mailErrorMessage = nil
+        calendarErrorMessage = nil
         seenEventIDsByChat.removeAll()
         seenMessageIDsByChat.removeAll()
         calendarEvents.removeAll()
@@ -711,9 +761,10 @@ public final class AccountWorkspace: Identifiable {
     // MARK: - Private Helpers
 
     private func setConversations(_ newList: [Conversation]) {
-        conversations = newList
+        var seen: Set<ChatID> = []
+        conversations = newList.filter { $0.key.accountID == accountID && seen.insert($0.chatID).inserted }
         conversationIndexByChatID.removeAll(keepingCapacity: true)
-        for (index, conversation) in newList.enumerated() {
+        for (index, conversation) in conversations.enumerated() {
             conversationIndexByChatID[conversation.chatID] = index
         }
     }
@@ -749,26 +800,44 @@ public final class AccountWorkspace: Identifiable {
             persistCacheIfConfigured()
             return true
         } catch {
-            handleLoadError(error, generation: destination.sessionGeneration)
+            handleHistoryError(error, for: destination)
             return false
         }
+    }
+
+    private func handleHistoryError(_ error: Error, for destination: Destination) {
+        guard !isSignedOut, sessionGeneration == destination.sessionGeneration,
+              selectedChatID == destination.chatID, !(error is CancellationError) else { return }
+        lastErrorMessage = error.localizedDescription
     }
 
     private func loadPage(for destination: Destination, limit: Int = 200, before messageID: MessageID? = nil) async throws {
         let page = try await service.fetchMessages(for: destination, limit: limit, before: messageID)
         guard !isSignedOut, sessionGeneration == destination.sessionGeneration else { throw CancellationError() }
+        guard page.conversationKey == destination.conversationKey else {
+            throw ChatServiceError.unavailable("The message page belongs to a different conversation.")
+        }
         mergeLoadedMessages(page.messages, into: destination.chatID)
         hasMoreMessagesByChat[destination.chatID] = page.hasMore
     }
 
     private func mergeLoadedMessages(_ incoming: [ChatMessage], into chatID: ChatID) {
         let key = ConversationKey(accountID: accountID, chatID: chatID)
-        let additions = incoming.filter {
-            $0.key.conversationKey == key && seenMessageIDsByChat[chatID, default: []].insert($0.messageID).inserted
-        }
-        guard !additions.isEmpty || messagesByChat[chatID] == nil else { return }
         var messages = messagesByChat[chatID] ?? []
-        messages.append(contentsOf: additions)
+        var indices = Dictionary(uniqueKeysWithValues: messages.enumerated().map { ($0.element.messageID, $0.offset) })
+        var changed = messagesByChat[chatID] == nil
+        for message in incoming where message.key.conversationKey == key {
+            if let index = indices[message.messageID] {
+                guard !pendingReactions.contains(message.key), messages[index] != message else { continue }
+                messages[index] = message
+            } else {
+                indices[message.messageID] = messages.count
+                seenMessageIDsByChat[chatID, default: []].insert(message.messageID)
+                messages.append(message)
+            }
+            changed = true
+        }
+        guard changed else { return }
         messages.sort { ($0.timestamp, $0.messageID.rawValue) < ($1.timestamp, $1.messageID.rawValue) }
         messagesByChat[chatID] = messages
         invalidateTimeline(for: chatID)
@@ -832,6 +901,9 @@ public final class AccountWorkspace: Identifiable {
         if mailFolders.isEmpty && !snapshot.mailFolders.isEmpty {
             mailFolders = snapshot.mailFolders
             mailByFolder = snapshot.mailByFolder
+            if selectedMailFolder == nil {
+                selectedMailFolderID = mailFolders.first(where: { $0.kind == .inbox })?.id ?? mailFolders[0].id
+            }
             selectedMailID = selectedMailID ?? mailByFolder[selectedMailFolderID]?.first?.messageID
             mailLoaded = true
         }

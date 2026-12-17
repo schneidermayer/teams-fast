@@ -57,7 +57,7 @@ public extension AccountWorkspace {
                 accountID: accountID,
                 sessionGeneration: targetGeneration
             )
-            guard !isSignedOut, sessionGeneration == targetGeneration else { return }
+            guard !Task.isCancelled, !isSignedOut, sessionGeneration == targetGeneration else { return }
             mailFolders = folders.filter { $0.accountID == accountID }
 
             let initialFolder = mailFolders.first(where: { $0.id == selectedMailFolderID })?.id
@@ -75,18 +75,18 @@ public extension AccountWorkspace {
                     folderID: folderID,
                     limit: 50
                 )
-                guard !isSignedOut, sessionGeneration == targetGeneration else { return }
+                guard !Task.isCancelled, !isSignedOut, sessionGeneration == targetGeneration else { return }
                 mailByFolder[folderID] = messages.filter { $0.key.accountID == accountID }
             }
 
             mailLoaded = true
-            recomputeMailFolderCounts()
+            mailErrorMessage = nil
             if selectedMailMessage == nil {
                 selectedMailID = mailByFolder[selectedMailFolderID]?.first?.messageID
             }
             persistCacheIfConfigured()
         } catch {
-            handleLoadError(error, generation: targetGeneration)
+            handleMailError(error, generation: targetGeneration)
         }
     }
 
@@ -113,11 +113,11 @@ public extension AccountWorkspace {
                     if self.selectedMailFolderID == folderID, self.selectedMailID == nil {
                         self.selectedMailID = self.mailByFolder[folderID]?.first?.messageID
                     }
-                    self.recomputeMailFolderCounts()
+                    self.mailErrorMessage = nil
                     self.persistCacheIfConfigured()
                     return true
                 } catch {
-                    self.handleLoadError(error, generation: targetGeneration)
+                    self.handleMailError(error, generation: targetGeneration)
                     return false
                 }
             }
@@ -127,18 +127,19 @@ public extension AccountWorkspace {
     func selectMail(_ messageID: MailMessageID) {
         guard !isSignedOut else { return }
         selectedMailID = messageID
-        if let msg = selectedMailMessage, !msg.isRead, !isReadOnly {
+        if let msg = selectedMailMessage, !msg.isRead, canEditMail {
             setMailRead(messageID, isRead: true)
         }
     }
 
     @discardableResult
     func setMailRead(_ messageID: MailMessageID, isRead: Bool) -> Task<Bool, Never>? {
-        guard !isSignedOut, let (folderID, index) = locateMail(messageID) else { return nil }
+        guard !isSignedOut, canEditMail, let (folderID, index) = locateMail(messageID) else { return nil }
         let targetGeneration = sessionGeneration
         let previous = mailByFolder[folderID]?[index].isRead ?? isRead
         mailByFolder[folderID]?[index].isRead = isRead
-        recomputeMailFolderCounts()
+        let unreadDelta = previous == isRead ? 0 : (isRead ? -1 : 1)
+        adjustMailCounts(in: folderID, unread: unreadDelta)
 
         let taskID = UUID()
         let task = Task<Bool, Never> { [weak self] in
@@ -152,8 +153,8 @@ public extension AccountWorkspace {
                     isRead: isRead
                 )
                 guard !self.isSignedOut, self.sessionGeneration == targetGeneration else { return false }
-                self.replaceMail(updated)
-                self.lastErrorMessage = nil
+                guard updated.key.accountID == self.accountID, updated.messageID == messageID else { return false }
+                self.mailErrorMessage = nil
                 self.persistCacheIfConfigured()
                 return true
             } catch is CancellationError {
@@ -162,9 +163,9 @@ public extension AccountWorkspace {
                 guard !self.isSignedOut, self.sessionGeneration == targetGeneration else { return false }
                 if let (f, idx) = self.locateMail(messageID) {
                     self.mailByFolder[f]?[idx].isRead = previous
-                    self.recomputeMailFolderCounts()
+                    self.adjustMailCounts(in: f, unread: -unreadDelta)
                 }
-                self.lastErrorMessage = error.localizedDescription
+                self.handleMailError(error, generation: targetGeneration)
                 return false
             }
         }
@@ -174,7 +175,7 @@ public extension AccountWorkspace {
 
     @discardableResult
     func toggleMailFlag(_ messageID: MailMessageID) -> Task<Bool, Never>? {
-        guard !isSignedOut, let (folderID, index) = locateMail(messageID),
+        guard !isSignedOut, canEditMail, let (folderID, index) = locateMail(messageID),
               let current = mailByFolder[folderID]?[index]
         else { return nil }
 
@@ -194,8 +195,8 @@ public extension AccountWorkspace {
                     isFlagged: nextFlag
                 )
                 guard !self.isSignedOut, self.sessionGeneration == targetGeneration else { return false }
-                self.replaceMail(updated)
-                self.lastErrorMessage = nil
+                guard updated.key.accountID == self.accountID, updated.messageID == messageID else { return false }
+                self.mailErrorMessage = nil
                 self.persistCacheIfConfigured()
                 return true
             } catch is CancellationError {
@@ -205,7 +206,7 @@ public extension AccountWorkspace {
                 if let (f, idx) = self.locateMail(messageID) {
                     self.mailByFolder[f]?[idx].isFlagged = !nextFlag
                 }
-                self.lastErrorMessage = error.localizedDescription
+                self.handleMailError(error, generation: targetGeneration)
                 return false
             }
         }
@@ -215,7 +216,7 @@ public extension AccountWorkspace {
 
     @discardableResult
     func moveMail(_ messageID: MailMessageID, to targetFolderID: MailFolderID) async -> Bool {
-        guard !isSignedOut, let (sourceFolderID, index) = locateMail(messageID),
+        guard !isSignedOut, canEditMail, let (sourceFolderID, index) = locateMail(messageID),
               sourceFolderID != targetFolderID
         else { return false }
 
@@ -229,24 +230,23 @@ public extension AccountWorkspace {
                 messageID: messageID,
                 toFolderID: targetFolderID
             )
-            guard !isSignedOut, sessionGeneration == targetGeneration else { return false }
+            guard !isSignedOut, sessionGeneration == targetGeneration, moved.key.accountID == accountID else { return false }
             mailByFolder[sourceFolderID]?.removeAll { $0.messageID == messageID }
-            var list = mailByFolder[targetFolderID] ?? []
-            list.removeAll { $0.messageID == moved.messageID }
-            list.insert(moved, at: 0)
-            mailByFolder[targetFolderID] = list
+            // A move can return a new ID and resolve a well-known folder alias to an opaque ID.
+            // Leave uncached folders unloaded so their first selection still fetches the other items.
+            let destination = moved.folderID
+            mailByFolder[destination]?.removeAll { $0.messageID == moved.messageID }
+            mailByFolder[destination]?.insert(moved, at: 0)
             if selectedMailID == messageID && selectedMailFolderID == sourceFolderID {
                 selectedMailID = mailByFolder[sourceFolderID]?.first?.messageID
             }
-            recomputeMailFolderCounts()
-            lastErrorMessage = nil
+            adjustMailCounts(in: sourceFolderID, total: -1, unread: original?.isRead == false ? -1 : 0)
+            adjustMailCounts(in: destination, total: 1, unread: moved.isRead ? 0 : 1)
+            mailErrorMessage = nil
             persistCacheIfConfigured()
             return true
         } catch {
-            if let original, mailByFolder[sourceFolderID]?.contains(where: { $0.messageID == messageID }) == false {
-                mailByFolder[sourceFolderID]?.insert(original, at: min(index, mailByFolder[sourceFolderID]?.count ?? 0))
-            }
-            handleLoadError(error, generation: targetGeneration)
+            handleMailError(error, generation: targetGeneration)
             return false
         }
     }
@@ -259,7 +259,8 @@ public extension AccountWorkspace {
 
     @discardableResult
     func deleteMail(_ messageID: MailMessageID) async -> Bool {
-        guard !isSignedOut else { return false }
+        guard !isSignedOut, canEditMail, let (folder, index) = locateMail(messageID) else { return false }
+        let unread = mailByFolder[folder]?[index].isRead == false
         let targetGeneration = sessionGeneration
         do {
             try await service.deleteMailMessage(
@@ -274,19 +275,19 @@ public extension AccountWorkspace {
             if selectedMailID == messageID {
                 selectedMailID = mailByFolder[selectedMailFolderID]?.first?.messageID
             }
-            recomputeMailFolderCounts()
-            lastErrorMessage = nil
+            adjustMailCounts(in: folder, total: -1, unread: unread ? -1 : 0)
+            mailErrorMessage = nil
             persistCacheIfConfigured()
             return true
         } catch {
-            handleLoadError(error, generation: targetGeneration)
+            handleMailError(error, generation: targetGeneration)
             return false
         }
     }
 
     @discardableResult
     func sendMail(_ draft: MailComposeDraft) async -> MailMessage? {
-        guard !isSignedOut, draft.canSend else { return nil }
+        guard !isSignedOut, canSendMail, draft.canSend else { return nil }
         let targetGeneration = sessionGeneration
         let command = SendMailCommand(
             accountID: accountID,
@@ -300,17 +301,21 @@ public extension AccountWorkspace {
 
         do {
             let sent = try await service.sendMail(command)
-            guard !isSignedOut, sessionGeneration == targetGeneration else { return nil }
+            guard !isSignedOut, sessionGeneration == targetGeneration, sent.key.accountID == accountID else { return nil }
             let sentFolderID = mailFolders.first(where: { $0.kind == .sent })?.id ?? .sent
-            var sentList = mailByFolder[sentFolderID] ?? []
-            sentList.insert(sent, at: 0)
-            mailByFolder[sentFolderID] = sentList
-            recomputeMailFolderCounts()
-            lastErrorMessage = nil
+            if isDemoService {
+                mailByFolder[sentFolderID, default: []].insert(sent, at: 0)
+            } else {
+                // Graph accepts mail asynchronously and returns no message ID. Only expose real Sent Items.
+                mailByFolder[sentFolderID] = nil
+                if selectedMailFolderID == sentFolderID { selectMailFolder(sentFolderID) }
+            }
+            adjustMailCounts(in: sentFolderID, total: 1)
+            mailErrorMessage = nil
             persistCacheIfConfigured()
             return sent
         } catch {
-            handleLoadError(error, generation: targetGeneration)
+            handleMailError(error, generation: targetGeneration)
             return nil
         }
     }
@@ -348,14 +353,16 @@ public extension AccountWorkspace {
 
     // MARK: - Internal Helpers
 
-    func recomputeMailFolderCounts() {
-        for idx in mailFolders.indices {
-            let fid = mailFolders[idx].id
-            if let loaded = mailByFolder[fid] {
-                mailFolders[idx].totalCount = loaded.count
-                mailFolders[idx].unreadCount = loaded.filter { !$0.isRead }.count
-            }
-        }
+    private func handleMailError(_ error: Error, generation: SessionGeneration) {
+        guard !Task.isCancelled, !(error is CancellationError), !isSignedOut, generation == sessionGeneration else { return }
+        mailErrorMessage = error.localizedDescription
+    }
+
+    // The cached page can contain fewer messages than the server's folder totals.
+    private func adjustMailCounts(in folderID: MailFolderID, total: Int = 0, unread: Int = 0) {
+        guard let idx = mailFolders.firstIndex(where: { $0.id == folderID }) else { return }
+        mailFolders[idx].totalCount = max(0, mailFolders[idx].totalCount + total)
+        mailFolders[idx].unreadCount = max(0, mailFolders[idx].unreadCount + unread)
     }
 
     private func locateMail(_ messageID: MailMessageID) -> (MailFolderID, Int)? {
@@ -367,11 +374,4 @@ public extension AccountWorkspace {
         return nil
     }
 
-    private func replaceMail(_ updated: MailMessage) {
-        guard updated.key.accountID == accountID else { return }
-        if let (folderID, idx) = locateMail(updated.messageID) {
-            mailByFolder[folderID]?[idx] = updated
-            recomputeMailFolderCounts()
-        }
-    }
 }

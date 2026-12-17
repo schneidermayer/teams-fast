@@ -29,6 +29,7 @@ public struct AccountProfile: Equatable, Sendable, Identifiable, Codable {
     public let id: AccountID
     public let displayName: String
     public let userDisplayName: String
+    public let userEmail: String?
     public let userID: UserID
     public let tenantID: TenantID
     public let tenantName: String
@@ -38,6 +39,7 @@ public struct AccountProfile: Equatable, Sendable, Identifiable, Codable {
         id: AccountID,
         displayName: String,
         userDisplayName: String,
+        userEmail: String? = nil,
         userID: UserID,
         tenantID: TenantID,
         tenantName: String,
@@ -46,6 +48,7 @@ public struct AccountProfile: Equatable, Sendable, Identifiable, Codable {
         self.id = id
         self.displayName = displayName
         self.userDisplayName = userDisplayName
+        self.userEmail = userEmail
         self.userID = userID
         self.tenantID = tenantID
         self.tenantName = tenantName

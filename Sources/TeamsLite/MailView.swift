@@ -4,7 +4,7 @@ import TeamsLiteCore
 struct MailView: View {
     let workspace: AccountWorkspace
 
-    @State private var composeDraft: MailComposeDraft?
+    @State private var composeDraft: IdentifiedDraft?
 
     var body: some View {
         if !workspace.supportsMail {
@@ -26,10 +26,10 @@ struct MailView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .background(TeamsPalette.canvas)
-            .sheet(item: Binding(
-                get: { composeDraft.map(IdentifiedDraft.init) },
-                set: { composeDraft = $0?.draft }
-            )) { item in
+            .task {
+                if !workspace.mailLoaded && !workspace.isLoadingMail { await workspace.loadMail() }
+            }
+            .sheet(item: $composeDraft) { item in
                 MailComposeSheet(workspace: workspace, initialDraft: item.draft) {
                     composeDraft = nil
                 }
@@ -43,8 +43,9 @@ struct MailView: View {
                 Text("Mail")
                     .font(.system(size: 16, weight: .bold))
                 Spacer()
+                if workspace.isLoadingMail { ProgressView().controlSize(.small) }
                 Button {
-                    composeDraft = MailComposeDraft()
+                    composeDraft = IdentifiedDraft(draft: MailComposeDraft())
                 } label: {
                     Label("New mail", systemImage: "square.and.pencil")
                         .font(.system(size: 12, weight: .semibold))
@@ -52,13 +53,22 @@ struct MailView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(TeamsPalette.brand)
                 .controlSize(.small)
-                .disabled(workspace.isReadOnly)
+                .disabled(!workspace.canSendMail)
             }
             .padding(.horizontal, 14)
             .frame(height: 50)
             .background(TeamsPalette.card)
 
             Divider()
+
+            if let error = workspace.mailErrorMessage {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(error).font(.callout).textSelection(.enabled)
+                    Button("Retry") { Task { await workspace.loadMail() } }
+                        .disabled(workspace.isLoadingMail)
+                }
+                .padding(10)
+            }
 
             // Folder strip
             ScrollView(.horizontal, showsIndicators: false) {
@@ -236,25 +246,25 @@ struct MailView: View {
                 // Action toolbar
                 HStack(spacing: 8) {
                     Button {
-                        composeDraft = MailComposeDraft.reply(to: mail, replyAll: false)
+                        composeDraft = IdentifiedDraft(draft: .reply(to: mail))
                     } label: {
                         Label("Reply", systemImage: "arrowshape.turn.up.left")
                     }
-                    .disabled(workspace.isReadOnly)
+                    .disabled(!workspace.canSendMail)
 
                     Button {
-                        composeDraft = MailComposeDraft.reply(to: mail, replyAll: true)
+                        composeDraft = IdentifiedDraft(draft: .reply(to: mail, replyAll: true, currentUserEmail: workspace.profile.userEmail))
                     } label: {
                         Label("Reply All", systemImage: "arrowshape.turn.up.left.2")
                     }
-                    .disabled(workspace.isReadOnly)
+                    .disabled(!workspace.canSendMail)
 
                     Button {
-                        composeDraft = MailComposeDraft.forward(mail)
+                        composeDraft = IdentifiedDraft(draft: .forward(mail))
                     } label: {
                         Label("Forward", systemImage: "arrowshape.turn.up.right")
                     }
-                    .disabled(workspace.isReadOnly)
+                    .disabled(!workspace.canSendMail)
 
                     Divider().frame(height: 16)
 
@@ -263,21 +273,21 @@ struct MailView: View {
                     } label: {
                         Label(mail.isRead ? "Mark Unread" : "Mark Read", systemImage: mail.isRead ? "envelope.badge" : "envelope.open")
                     }
-                    .disabled(workspace.isReadOnly)
+                    .disabled(!workspace.canEditMail)
 
                     Button {
                         _ = workspace.toggleMailFlag(mail.messageID)
                     } label: {
                         Label(mail.isFlagged ? "Unflag" : "Flag", systemImage: mail.isFlagged ? "flag.slash" : "flag")
                     }
-                    .disabled(workspace.isReadOnly)
+                    .disabled(!workspace.canEditMail)
 
                     Button {
                         Task { @MainActor in _ = await workspace.archiveMail(mail.messageID) }
                     } label: {
                         Label("Archive", systemImage: "archivebox")
                     }
-                    .disabled(workspace.isReadOnly || mail.folderID == .archive)
+                    .disabled(!workspace.canEditMail || workspace.selectedMailFolder?.kind == .archive)
 
                     Menu {
                         ForEach(workspace.mailFolders.filter { $0.id != mail.folderID }) { folder in
@@ -292,14 +302,14 @@ struct MailView: View {
                     }
                     .menuStyle(.borderlessButton)
                     .fixedSize()
-                    .disabled(workspace.isReadOnly)
+                    .disabled(!workspace.canEditMail)
 
                     Button(role: .destructive) {
                         Task { @MainActor in _ = await workspace.deleteMail(mail.messageID) }
                     } label: {
                         Image(systemName: "trash")
                     }
-                    .disabled(workspace.isReadOnly)
+                    .disabled(!workspace.canEditMail)
                     .help("Delete")
 
                     Spacer()
@@ -391,6 +401,7 @@ private struct MailComposeSheet: View {
     let onDismiss: () -> Void
 
     @State private var isSending = false
+    @State private var sendError: String?
 
     init(workspace: AccountWorkspace, initialDraft: MailComposeDraft, onDismiss: @escaping () -> Void) {
         self.workspace = workspace
@@ -418,33 +429,44 @@ private struct MailComposeSheet: View {
                 TextField("Subject", text: $draft.subject)
             }
             .formStyle(.grouped)
+            .disabled(isSending)
 
             TextEditor(text: $draft.body)
                 .font(.body)
+                .disabled(isSending)
                 .frame(minHeight: 180)
                 .padding(6)
                 .background(TeamsPalette.card, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(TeamsPalette.cardBorder, lineWidth: 1))
 
+            if let sendError {
+                Text(sendError).font(.callout).foregroundStyle(.red).textSelection(.enabled)
+            }
+
             HStack {
                 Spacer()
                 Button("Cancel", action: onDismiss)
                     .keyboardShortcut(.cancelAction)
+                    .disabled(isSending)
                 Button("Send") {
+                    guard !isSending else { return }
+                    isSending = true
+                    sendError = nil
                     Task { @MainActor in
-                        isSending = true
                         let sent = await workspace.sendMail(draft)
                         isSending = false
                         if sent != nil { onDismiss() }
+                        else { sendError = workspace.mailErrorMessage ?? "Could not send this message." }
                     }
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(TeamsPalette.brand)
                 .keyboardShortcut(.defaultAction)
-                .disabled(!draft.canSend || workspace.isReadOnly || isSending)
+                .disabled(!draft.canSend || !workspace.canSendMail || isSending)
             }
         }
         .padding(20)
         .frame(width: 540)
+        .interactiveDismissDisabled(isSending)
     }
 }

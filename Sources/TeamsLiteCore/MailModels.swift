@@ -87,6 +87,7 @@ public struct MailMessage: Equatable, Sendable, Identifiable, Codable {
     public let conversationID: String?
     public let subject: String
     public let from: MailAddress
+    public let replyTo: [MailAddress]?
     public let to: [MailAddress]
     public let cc: [MailAddress]
     public let receivedAt: Date
@@ -103,6 +104,7 @@ public struct MailMessage: Equatable, Sendable, Identifiable, Codable {
         conversationID: String? = nil,
         subject: String,
         from: MailAddress,
+        replyTo: [MailAddress]? = nil,
         to: [MailAddress] = [],
         cc: [MailAddress] = [],
         receivedAt: Date,
@@ -118,6 +120,7 @@ public struct MailMessage: Equatable, Sendable, Identifiable, Codable {
         self.conversationID = conversationID
         self.subject = subject
         self.from = from
+        self.replyTo = replyTo
         self.to = to
         self.cc = cc
         self.receivedAt = receivedAt
@@ -176,7 +179,8 @@ public struct MailComposeDraft: Equatable, Sendable, Codable {
 
     public static func reply(to message: MailMessage, replyAll: Bool = false, currentUserEmail: String? = nil) -> MailComposeDraft {
         let subject = message.subject.lowercased().hasPrefix("re:") ? message.subject : "Re: \(message.subject)"
-        var toList = [message.from.address]
+        let replyAddresses = message.replyTo?.map(\.address).filter { !$0.isEmpty } ?? []
+        let toList = replyAddresses.isEmpty ? [message.from.address] : replyAddresses
         var ccList: [String] = []
         if replyAll {
             let selfLower = currentUserEmail?.lowercased()
@@ -184,10 +188,9 @@ public struct MailComposeDraft: Equatable, Sendable, Codable {
                 .map(\.address)
                 .filter { addr in
                     let lower = addr.lowercased()
-                    return lower != message.from.address.lowercased() && lower != selfLower
+                    return !toList.contains(where: { $0.lowercased() == lower }) && lower != selfLower
                 }
             ccList = Array(NSOrderedSet(array: others)) as? [String] ?? others
-            toList = [message.from.address]
         }
         return MailComposeDraft(
             to: toList.joined(separator: ", "),

@@ -60,7 +60,7 @@ struct CalendarTests {
         let failed = await cedar.respondToCalendarEvent(standup, response: .accepted)?.value
         #expect(failed == false)
         #expect(cedar.calendarEvents.first { $0.eventID == standup }?.responseStatus == .declined)
-        #expect(cedar.lastErrorMessage == "Calendar offline")
+        #expect(cedar.calendarErrorMessage == "Calendar offline")
 
         // Create and delete event stay isolated to Cedar
         let start = DemoFixtures.baseDate.addingTimeInterval(6 * 3600)
@@ -197,6 +197,50 @@ struct CalendarTests {
             sessionGeneration: SessionGeneration(1),
             eventID: CalendarEventID("g-evt-1")
         )
+    }
+
+    @Test("Calendar pages retain UTC preference and an all-day Teams meeting uses exclusive midnight dates")
+    func graphCalendarPaginationAndAllDayMeeting() async throws {
+        let profile = DemoFixtures.makeDemoPair().cedar.profile
+        let store = InMemoryCredentialStore()
+        try store.save(StoredAccountCredentials(
+            accountID: profile.id, tenantID: profile.tenantID, userID: profile.userID, accessToken: "token"
+        ))
+        let calendar = Calendar.current
+        let date = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 18, hour: 9)))
+        let transport = MockHTTPTransport { request in
+            let url = try #require(request.url)
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            if request.httpMethod == "POST" {
+                let body = try #require(request.httpBody)
+                let payload = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+                #expect(payload["onlineMeetingProvider"] as? String == "teamsForBusiness")
+                #expect((payload["start"] as? [String: String])?["dateTime"] == "2026-12-18T00:00:00")
+                #expect((payload["end"] as? [String: String])?["dateTime"] == "2026-12-19T00:00:00")
+                let json = #"{"id":"all-day","isAllDay":true,"start":{"dateTime":"2026-12-18T00:00:00.0000000"},"end":{"dateTime":"2026-12-19T00:00:00.0000000"}}"#
+                return (Data(json.utf8), response)
+            }
+            #expect(request.value(forHTTPHeaderField: "Prefer") == "outlook.timezone=\"UTC\"")
+            let json = url.query == "page=2"
+                ? #"{"value":[{"id":"second"}]}"#
+                : #"{"value":[{"id":"first"}],"@odata.nextLink":"https://graph.microsoft.com/v1.0/me/calendarView?page=2"}"#
+            return (Data(json.utf8), response)
+        }
+        let service = GraphChatService(
+            profile: profile,
+            configuration: GraphClientConfiguration(clientID: "c", tenantID: "t", scopes: ["Calendars.ReadWrite"], allowSend: true),
+            tokenProvider: CredentialStoreTokenProvider(store: store), transport: transport
+        )
+        let events = try await service.listCalendarEvents(
+            accountID: profile.id, sessionGeneration: SessionGeneration(1), from: date, to: date.addingTimeInterval(3600)
+        )
+        #expect(events.map(\.eventID.rawValue) == ["first", "second"])
+        let created = try await service.createCalendarEvent(CreateCalendarEventRequest(
+            accountID: profile.id, sessionGeneration: SessionGeneration(1), subject: "Away",
+            start: date, end: date.addingTimeInterval(3600), isAllDay: true
+        ))
+        #expect(created.start == calendar.startOfDay(for: date))
+        #expect(created.end == calendar.date(byAdding: .day, value: 1, to: created.start))
     }
 
     @Test("Calendar events persist in per-account cache and are wiped on account removal")

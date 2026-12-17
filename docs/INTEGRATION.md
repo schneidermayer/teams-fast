@@ -1,12 +1,13 @@
-# Microsoft Graph preview
+# Microsoft Teams and Graph preview
 
 Use the [offline demo](../README.md) for development and benchmarks. Live use requires tenant authorization; legal and tenant clearance for production remains open.
 
 ## Connect a work or school account
 
 1. Open **Accounts → Connect Work Account (Preview)**. The default sign-in profile uses the public Microsoft Teams desktop application ID and its native-client redirect.
-2. Enter a workspace name such as **SBB** or **Zühlke**, then select **Sign in with Microsoft Teams**. Repeat the flow for the second organization. An optional email prefills the Microsoft sign-in page.
-3. For a guest organization, enter its tenant ID or domain in **Sign-in settings**. A custom Entra client ID switches back to the `teamslite://auth/callback` registration flow.
+2. Enter a workspace name and optionally your work email. Channels, calendar, mail, and write access are selected by default. Clear **Allow sending, reactions, and editing** for a read-only workspace.
+3. Select **Sign in with Microsoft Teams**. Repeat the flow for each organization.
+4. For a guest organization, enter its tenant ID or domain in **Sign-in settings**. A custom Entra client ID switches back to the `teamslite://auth/callback` registration flow.
 
 Leaving the tenant blank uses the [`organizations` authority](https://learn.microsoft.com/en-us/entra/identity-platform/msal-client-application-configuration#authority). Native Teams sign-in takes the user and organization from the access token's `oid`, `name`, and `tid` claims; it does not call Graph `/me`. Each account uses its own organization ID for token refresh. Custom Graph registrations retain the `/me` profile request and `/organization` fallback if their token has no tenant claim.
 
@@ -14,9 +15,31 @@ The Teams profile requests `offline_access` and `https://api.spaces.skype.com/.d
 
 The embedded sign-in window intercepts the HTTPS `common/oauth2/nativeclient` redirect before it is loaded. The callback is validated against the exact redirect and PKCE state. Tenant policy, Conditional Access, device compliance, and broker requirements still apply; using the Teams application identity does not bypass them.
 
-A controlled capture of Microsoft Teams 26304.1206.5384.1209 verified its desktop user agent and native Skype-token flow. The native adapter is currently read-only and does not load calendar or mail. A custom Graph registration remains available for Graph chat, calendar, and mail with explicitly authorized scopes. Do not combine `.default` with resource-specific Graph scopes (AADSTS70011).
+## Using a connected workspace
 
-The app loads native Teams chats on connect. Use `⌘R` to refresh and **Load older messages** for chat history — there is no background polling. Tokens live in macOS Keychain; account metadata, drafts, chats, calendar events, and mail cache live under `~/Library/Application Support/teams-lite`. Remove an account from the **Accounts** menu to wipe all its local data. Remove and reconnect accounts created with the earlier Graph scope experiments.
+Existing native accounts from the read-only preview pick up the new defaults on launch. Press **⌘R** to refresh their cached conversations, discover channels, and load calendar and mail. Saved choices from the new sign-in sheet and existing custom Graph account permissions are preserved.
+
+- In **Chat**, use **Groups** or **Channels** to find an existing conversation. Open it to load history. Use **Load older messages** for earlier pages. The **+** on a message adds a reaction. Select your reaction again to remove it. Channel posts also support threaded replies.
+- **Calendar** lets you view meetings, respond to invitations, create events and delete them. Sending an RSVP or creating a meeting with attendees can notify other people.
+- **Mail** loads the selected folder's latest 50 messages. Selecting an unread message marks it read when editing is enabled. Check the displayed recipients before sending, especially with **Reply All** and mailbox aliases.
+
+The app starts offline and has no background polling. Connecting, refreshing, opening uncached content, changing calendar dates and taking actions can contact Microsoft. Local search covers loaded messages. Keychain stores the primary credentials. Account metadata, drafts, chats, calendar events and mail are cached under `~/Library/Application Support/teams-lite`. Remove a workspace from **Accounts** to delete its local data.
+
+## Resource access and permissions
+
+The native chat protocol is unofficial. Its sending and reaction requests are covered by simulated responses in the test suite. Calendar, mail and additional channel discovery use a separate Graph access token requested with [`https://graph.microsoft.com/.default`](https://learn.microsoft.com/en-us/entra/identity-platform/scopes-oidc#the-default-scope) using the signed-in account's [refresh token](https://learn.microsoft.com/en-us/entra/identity-platform/refresh-tokens). The Graph token stays in memory. The native chat token stays with Teams. The switches enable features within the organization's existing permissions.
+
+If access is denied, check the error in the affected section. Native chat remains usable if Graph access is denied. A custom Graph registration can request the following delegated permissions explicitly. Reconnect a custom workspace to request additional permissions. Depending on tenant policy, an administrator may need to grant consent.
+
+| Feature | Read access | Write access |
+| --- | --- | --- |
+| Sign-in and profile | `offline_access`, `User.Read` | |
+| Direct and group chats | `Chat.Read` | `ChatMessage.Send` for messages and [reactions](https://learn.microsoft.com/en-us/graph/api/chatmessage-setreaction?view=graph-rest-1.0) |
+| Channels | `Team.ReadBasic.All`, `Channel.ReadBasic.All`, [`ChannelMessage.Read.All`](https://learn.microsoft.com/en-us/graph/api/channel-list-messages?view=graph-rest-1.0) | `ChannelMessage.Send` for posts, replies and reactions |
+| Calendar | `Calendars.Read` | `Calendars.ReadWrite` |
+| Mail | `Mail.Read` | `Mail.ReadWrite` for changes, `Mail.Send` for sending |
+
+A pasted delegated Graph token is checked against Graph `/me`. It must already have the required permissions and must be replaced when it expires.
 
 ## Configure a build
 

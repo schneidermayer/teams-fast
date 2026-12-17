@@ -37,7 +37,14 @@ public protocol ChatService: Sendable {
     nonisolated var supportsCalendar: Bool { get }
     nonisolated var supportsMail: Bool { get }
 
+    nonisolated var supportsChannels: Bool { get }
+    nonisolated var canSendChannelMessages: Bool { get }
+    nonisolated var canEditCalendar: Bool { get }
+    nonisolated var canEditMail: Bool { get }
+    nonisolated var canSendMail: Bool { get }
+
     // Chat
+    func listChannels(accountID: AccountID, sessionGeneration: SessionGeneration) async throws -> [Conversation]
     func listConversations(accountID: AccountID, sessionGeneration: SessionGeneration) async throws -> [Conversation]
     func fetchMessages(for destination: Destination, limit: Int, before messageID: MessageID?) async throws -> MessagePage
     func sendReply(_ command: SendReplyCommand) async throws -> ChatMessage
@@ -64,6 +71,14 @@ public extension ChatService {
     nonisolated var isReadOnly: Bool { false }
     nonisolated var supportsCalendar: Bool { false }
     nonisolated var supportsMail: Bool { false }
+
+    nonisolated var supportsChannels: Bool { false }
+    nonisolated var canSendChannelMessages: Bool { !isReadOnly }
+    nonisolated var canEditCalendar: Bool { supportsCalendar && !isReadOnly }
+    nonisolated var canEditMail: Bool { supportsMail && !isReadOnly }
+    nonisolated var canSendMail: Bool { supportsMail && !isReadOnly }
+
+    func listChannels(accountID: AccountID, sessionGeneration: SessionGeneration) async throws -> [Conversation] { [] }
 
     func fetchMessages(for destination: Destination, limit: Int) async throws -> MessagePage {
         try await fetchMessages(for: destination, limit: limit, before: nil)

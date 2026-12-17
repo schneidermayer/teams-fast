@@ -7,6 +7,7 @@ struct SidebarView: View {
     var focusedTarget: FocusState<FocusTarget?>.Binding
 
     @State private var unreadOnly = false
+    @State private var filter: ConversationKind?
 
     private static let timeFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -31,11 +32,25 @@ struct SidebarView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
 
+            if !coordinator.isDemoAccount(workspace.accountID) {
+                Picker("Conversation type", selection: $filter) {
+                    Text("All").tag(nil as ConversationKind?)
+                    Text("Direct").tag(ConversationKind.direct as ConversationKind?)
+                    Text("Groups").tag(ConversationKind.group as ConversationKind?)
+                    Text("Channels").tag(ConversationKind.channel as ConversationKind?)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+                .padding(.horizontal, 10)
+                .padding(.bottom, 10)
+            }
+
             Divider()
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    ForEach(ConversationKind.allCases, id: \.self) { kind in
+                    ForEach(filter.map { [$0] } ?? ConversationKind.allCases, id: \.self) { kind in
                         let items = workspace.conversations(of: kind).filter { !unreadOnly || $0.unreadCount > 0 }
                         if !items.isEmpty {
                             conversationSection(title: kind.sectionTitle, conversations: items)
@@ -46,6 +61,25 @@ struct SidebarView: View {
                 .padding(.vertical, 10)
             }
             .focused(focusedTarget, equals: .sidebar)
+
+            if workspace.needsChannelRefresh && !workspace.isRefreshing {
+                Button("Refresh chats and channels  ⌘R") {
+                    Task { await workspace.refresh() }
+                }
+                .buttonStyle(.borderless)
+                .padding(10)
+            } else if workspace.isLoadingChannels {
+                ProgressView("Loading channels…")
+                    .controlSize(.small)
+                    .padding(10)
+            } else if let error = workspace.channelErrorMessage {
+                Label("Channel discovery failed. Press ⌘R to retry.", systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(10)
+                    .help(error)
+                    .accessibilityHint(error)
+            }
         }
         .background(TeamsPalette.sidebar)
     }
@@ -68,6 +102,8 @@ struct SidebarView: View {
         let isSelected = workspace.selectedChatID == conversation.chatID
         let hasDraft = !workspace.draft(for: conversation.chatID).isEmpty
         let lastMessage = workspace.messages(for: conversation.chatID).last
+        let preview = conversation.kind == .channel ? conversation.subtitle : lastMessage?.body ?? conversation.subtitle
+        let activity = lastMessage?.timestamp ?? conversation.lastActivityAt
 
         return Button {
             workspace.selectConversation(conversation.chatID)
@@ -101,9 +137,11 @@ struct SidebarView: View {
 
                         Spacer(minLength: 4)
 
-                        Text(Self.timeFormatter.string(from: conversation.lastActivityAt))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
+                        if activity != .distantPast && (conversation.kind != .channel || lastMessage != nil) {
+                            Text(Self.timeFormatter.string(from: activity))
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                        }
                     }
 
                     HStack(spacing: 5) {
@@ -112,7 +150,7 @@ struct SidebarView: View {
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(.red)
                         }
-                        Text(hasDraft ? workspace.draft(for: conversation.chatID).text : (lastMessage?.body ?? conversation.subtitle ?? ""))
+                        Text(hasDraft ? workspace.draft(for: conversation.chatID).text : preview ?? "")
                             .font(.system(size: 11.5))
                             .foregroundStyle(conversation.unreadCount > 0 ? .primary : .secondary)
                             .lineLimit(1)

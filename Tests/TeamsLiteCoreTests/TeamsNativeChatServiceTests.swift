@@ -146,3 +146,199 @@ struct TeamsNativeChatServiceTests {
         #expect(transport.recordedRequests().allSatisfy { $0.url?.host != "attacker.example" })
     }
 }
+
+extension TeamsNativeChatServiceTests {
+    private func service(
+        writable: Bool = true,
+        channels: Bool = true,
+        handler: @escaping @Sendable (URLRequest) throws -> (String, Int)
+    ) throws -> TeamsNativeChatService {
+        let profile = AccountProfile(
+            id: AccountID("native-write"), displayName: "Acme", userDisplayName: "Ava",
+            userID: UserID("ava"), tenantID: TenantID("acme"), tenantName: "Acme", badgeTone: .cobalt
+        )
+        let store = InMemoryCredentialStore()
+        try store.save(StoredAccountCredentials(
+            accountID: profile.id, tenantID: profile.tenantID, userID: profile.userID, accessToken: "acme-account"
+        ))
+        let transport = MockHTTPTransport { request in
+            let url = try #require(request.url)
+            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer acme-account")
+            let json: String
+            let status: Int
+            if url.path == "/api/authsvc/v1.0/authz" {
+                status = 200
+                json = #"{"tokens":{"skypeToken":"acme-chat"},"regionGtms":{"chatService":"https://eu-prod.asyncgw.teams.microsoft.com"}}"#
+            } else {
+                #expect(url.host == "eu-prod.asyncgw.teams.microsoft.com")
+                #expect(request.value(forHTTPHeaderField: "Authentication") == "skypetoken=acme-chat")
+                (json, status) = try handler(request)
+            }
+            return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!)
+        }
+        return TeamsNativeChatService(
+            profile: profile,
+            configuration: GraphClientConfiguration(
+                clientID: EntraOAuthConfiguration.microsoftTeamsClientID, tenantID: "acme",
+                scopes: EntraOAuthConfiguration.microsoftTeamsScopes, allowSend: writable, includeChannels: channels
+            ),
+            tokenProvider: CredentialStoreTokenProvider(store: store), transport: transport
+        )
+    }
+
+    @Test("Paginated native conversations identify groups and channels and skip overlapping and virtual threads")
+    func nativeKindsAndPagination() async throws {
+        let service = try service { request in
+            let url = try #require(request.url)
+            #expect(url.path == "/v1/users/ME/conversations")
+            if url.query == "page=2" {
+                return (#"""
+                {"conversations":[
+                  {"id":"19:one","threadProperties":{"uniquerosterthread":"true"}},
+                  {"id":"19:group@thread.v2","type":"Conversation","members":[
+                    {"mri":"8:orgid:ava","displayName":"Ava"},{"mri":"8:orgid:ben","friendlyname":"Ben"},
+                    {"id":"8:orgid:cat","displayName":"Cat"}]},
+                  {"id":"19:team@thread.tacv2","threadProperties":{"productThreadType":"TeamsChannel","topic":"Sales"}},
+                  {"id":"19:meeting_abc@thread.tacv2","threadProperties":{"productThreadType":"Meeting","topic":"Sync"}}
+                ],"_metadata":{"backwardLink":"https://eu-prod.asyncgw.teams.microsoft.com/v1/users/ME/conversations?page=2"}}
+                """#, 200)
+            }
+            return (#"""
+            {"conversations":[
+              {"id":"48:notifications"},
+              {"id":"19:one","threadProperties":{"uniquerosterthread":true,"topic":"One"}}
+            ],"_metadata":{"backwardLink":"https://eu-prod.asyncgw.teams.microsoft.com/v1/users/ME/conversations?page=2"}}
+            """#, 200)
+        }
+        let all = try await service.listConversations(accountID: service.profile.id, sessionGeneration: SessionGeneration())
+        #expect(all.map(\.title) == ["One", "Ben, Cat", "Sales", "Sync"])
+        #expect(all.map(\.kind) == [.direct, .group, .channel, .group])
+    }
+
+    @Test("Native group and channel sends use decimal client IDs, plain text and the returned server ID")
+    func sendMessages() async throws {
+        let service = try service { request in
+            let url = try #require(request.url)
+            #expect(request.httpMethod == "POST")
+            #expect(request.value(forHTTPHeaderField: "Content-Type") == "application/json")
+            let data = try #require(request.httpBody)
+            let payload = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let clientID = try #require(payload["clientmessageid"] as? String)
+            #expect(Int64(clientID) != nil)
+            #expect(payload["content"] as? String == "2 < 3\nHi!")
+            #expect(payload["messagetype"] as? String == "Text")
+            #expect(payload["imdisplayname"] as? String == "Ava")
+            if url.path == "/v1/users/ME/conversations/19:group@thread.v2/messages" {
+                return (#"{"OriginalArrivalTime":1769191432285}"#, 201)
+            }
+            #expect(url.path == "/v1/users/ME/conversations/19:sales@thread.tacv2;messageid=200/messages")
+            return (#"{"id":"301","OriginalArrivalTime":"1769191432300"}"#, 201)
+        }
+        #expect(!service.isReadOnly)
+        let profile = await service.profile
+        let group = Destination(accountID: profile.id, sessionGeneration: SessionGeneration(), chatID: ChatID("19:group@thread.v2"))
+        let sent = try await service.sendReply(SendReplyCommand(destination: group, body: "2 < 3\nHi!"))
+        #expect(sent.key.conversationKey == group.conversationKey)
+        #expect(sent.isFromCurrentUser)
+        #expect(sent.messageID == MessageID("1769191432285"))
+        #expect(sent.timestamp == Date(timeIntervalSince1970: 1769191432.285))
+        let thread = Destination(
+            accountID: profile.id, sessionGeneration: SessionGeneration(),
+            chatID: ChatID("19:sales@thread.tacv2"), threadRootMessageID: MessageID("200")
+        )
+        let reply = try await service.sendReply(SendReplyCommand(destination: thread, body: "2 < 3\nHi!"))
+        #expect(reply.parentMessageID == thread.threadRootMessageID)
+        #expect(reply.messageID == MessageID("301"))
+    }
+
+    @Test("Native reactions map both embedded JSON and arrays, with distinct add and remove requests")
+    func nativeReactions() async throws {
+        let service = try service { request in
+            let url = try #require(request.url)
+            if request.httpMethod == "GET" {
+                #expect(url.query?.contains("supportsMessageProperties") == true)
+                return (#"""
+                {"messages":[
+                  {"id":100,"content":"2 < 3","messagetype":"Text","rootMessageId":"100",
+                   "properties":{"emotions":[{"key":"like","users":[{"mri":"8:orgid:ava"},{"mri":"8:orgid:ben","displayName":"Ben"}]}]}},
+                  {"id":"200","content":"Reply","properties":{"parentMessageId":"100",
+                   "emotions":"[{\"key\":\"heart\",\"mri\":\"8:orgid:ben\"}]"}}
+                ]}
+                """#, 200)
+            }
+            #expect(url.path == "/v1/users/ME/conversations/19:group@thread.v2/messages/100/properties")
+            #expect(url.query == "name=emotions")
+            let data = try #require(request.httpBody)
+            let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: [String: Any]])
+            let emotion = try #require(json["emotions"])
+            #expect(emotion["key"] as? String == "like")
+            if request.httpMethod == "DELETE" {
+                #expect(emotion["value"] == nil)
+            } else {
+                #expect(request.httpMethod == "PUT")
+                #expect(emotion["value"] as? Int64 != nil)
+            }
+            return ("", 204)
+        }
+        let profile = await service.profile
+        let destination = Destination(accountID: profile.id, sessionGeneration: SessionGeneration(), chatID: ChatID("19:group@thread.v2"))
+        let page = try await service.fetchMessages(for: destination, limit: 50)
+        let root = try #require(page.messages.first)
+        let reply = try #require(page.messages.last)
+        #expect(root.body == "2 < 3")
+        #expect(root.parentMessageID == nil)
+        #expect(root.reactions.first?.count == 2)
+        #expect(reply.parentMessageID == root.messageID)
+        #expect(reply.hasReaction("❤️", from: UserID("ben")))
+
+        let reactor = ReactionReactor(userID: profile.userID, displayName: profile.userDisplayName)
+        let removed = try await service.toggleReaction(ToggleReactionCommand(
+            destination: destination, messageID: root.messageID, emoji: "👍", reactor: reactor, snapshot: root
+        ))
+        #expect(!removed.hasReaction("👍", from: reactor.userID))
+        #expect(removed.hasReaction("👍", from: UserID("ben")))
+        let added = try await service.toggleReaction(ToggleReactionCommand(
+            destination: destination, messageID: root.messageID, emoji: "👍", reactor: reactor, snapshot: removed
+        ))
+        #expect(added.hasReaction("👍", from: reactor.userID))
+        #expect(added.reactions.first?.count == 2)
+    }
+
+    @Test("Native writes reject account, message and permission mismatches before transport")
+    func rejectMismatches() async throws {
+        let blocked: @Sendable (URLRequest) throws -> (String, Int) = { _ in
+            Issue.record("No native write should leave the service")
+            throw URLError(.badURL)
+        }
+        let readOnly = try service(writable: false, handler: blocked)
+        let writable = try service(channels: false, handler: blocked)
+        let profile = await readOnly.profile
+        let local = Destination(accountID: profile.id, sessionGeneration: SessionGeneration(), chatID: ChatID("chat"))
+        let other = Destination(accountID: AccountID("other"), sessionGeneration: SessionGeneration(), chatID: ChatID("chat"))
+        let channel = Destination(accountID: profile.id, sessionGeneration: SessionGeneration(), chatID: ChatID("19:hidden@thread.tacv2"))
+        let reactor = ReactionReactor(userID: profile.userID, displayName: "Ava")
+        await #expect(throws: ChatServiceError.self) {
+            try await readOnly.sendReply(SendReplyCommand(destination: local, body: "No"))
+        }
+        await #expect(throws: ChatServiceError.self) {
+            try await readOnly.toggleReaction(ToggleReactionCommand(
+                destination: local, messageID: MessageID("10"), emoji: "👍", reactor: reactor
+            ))
+        }
+        await #expect(throws: ChatServiceError.self) {
+            try await writable.sendReply(SendReplyCommand(destination: other, body: "No"))
+        }
+        await #expect(throws: ChatServiceError.self) {
+            try await writable.sendReply(SendReplyCommand(destination: channel, body: "No"))
+        }
+        let foreign = ChatMessage(
+            key: MessageKey(accountID: other.accountID, chatID: local.chatID, messageID: MessageID("10")),
+            senderName: "Ben", isFromCurrentUser: false, body: "Foreign", timestamp: Date()
+        )
+        await #expect(throws: ChatServiceError.self) {
+            try await writable.toggleReaction(ToggleReactionCommand(
+                destination: local, messageID: foreign.messageID, emoji: "👍", reactor: reactor, snapshot: foreign
+            ))
+        }
+    }
+}

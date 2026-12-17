@@ -39,8 +39,8 @@ struct ComposerView: View {
                     .fontWeight(.medium)
                     .foregroundStyle(.secondary)
 
-                if workspace.isReadOnly {
-                    Text("Read-only (Chat.Read)")
+                if !workspace.canSend(in: chatID) {
+                    Text("Read-only")
                         .font(.caption2)
                         .fontWeight(.medium)
                         .foregroundStyle(.secondary)
@@ -85,7 +85,7 @@ struct ComposerView: View {
 
             HStack(alignment: .bottom, spacing: 8) {
                 TextField(
-                    workspace.isReadOnly
+                    !workspace.canSend(in: chatID)
                         ? "Read-only preview — sending disabled"
                         : (draft.replyingToMessageID == nil ? "Type a message" : "Reply in thread…"),
                     text: draftTextBinding,
@@ -101,6 +101,7 @@ struct ComposerView: View {
                         .strokeBorder(isFocused ? TeamsPalette.brand : TeamsPalette.cardBorder, lineWidth: isFocused ? 1.5 : 1)
                 )
                 .focused(focusedTarget, equals: .composer)
+                .disabled(!workspace.canSend(in: chatID))
                 .onSubmit(submit)
                 .accessibilityLabel("Message composer for \(workspace.profile.displayName)")
 
@@ -111,7 +112,7 @@ struct ComposerView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(TeamsPalette.brand)
-                .disabled(draft.isEmpty || !workspace.connectionState.isConnected || workspace.isReadOnly)
+                .disabled(draft.isEmpty || !workspace.connectionState.isConnected || !workspace.canSend(in: chatID))
                 .accessibilityLabel("Send message as \(workspace.profile.userDisplayName) in \(workspace.profile.displayName)")
             }
         }
@@ -128,7 +129,7 @@ struct ComposerView: View {
     }
 
     private func submit() {
-        guard !workspace.isReadOnly else { return }
+        guard workspace.canSend(in: chatID), workspace.connectionState.isConnected else { return }
         _ = workspace.sendDraft(for: chatID)
     }
 }

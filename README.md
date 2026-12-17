@@ -1,6 +1,6 @@
 # teams-lite
 
-Lightweight native macOS client for Microsoft Teams chat, calendar, and company mail, with an offline two-account demo and an optional [Microsoft Graph preview](docs/INTEGRATION.md). Cedar and Harbor keep isolated chats, drafts, calendar events, company mail, unread counts, search results, and reading positions even when IDs collide.
+Lightweight native macOS client for Microsoft Teams chat, calendar, and company mail, with an offline two-account demo and an optional [Microsoft Teams and Graph preview](docs/INTEGRATION.md). Cedar and Harbor keep isolated chats, drafts, calendar events, company mail, unread counts, search results, and reading positions even when IDs collide.
 
 **AI-assisted pull requests and contributions from coding agents are welcome.** [Contribute](CONTRIBUTING.md) a fix, test, or design improvement using the offline demo — no Microsoft account required.
 
@@ -15,7 +15,7 @@ swift test
 swift run teams-lite --demo
 ```
 
-Launching without `--demo` also restores previously connected accounts from local storage. Both launch modes start offline.
+Launching without `--demo` also restores previously connected accounts from local storage. Both launch modes start offline. Press `⌘R` in a connected workspace to refresh your chats, channels, calendar, and mail. You can send messages, reply to channel posts, add reactions, manage meetings, and send mail where your organization allows it.
 
 To build and install into `~/Applications`:
 

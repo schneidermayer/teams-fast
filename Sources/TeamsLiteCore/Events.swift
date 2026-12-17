@@ -18,19 +18,23 @@ public struct ToggleReactionCommand: Equatable, Sendable {
     public let messageID: MessageID
     public let emoji: String
     public let reactor: ReactionReactor
+    /// The displayed message before the optimistic update, including its thread and reactions.
+    public let snapshot: ChatMessage?
 
     public init(
         id: UUID = UUID(),
         destination: Destination,
         messageID: MessageID,
         emoji: String,
-        reactor: ReactionReactor
+        reactor: ReactionReactor,
+        snapshot: ChatMessage? = nil
     ) {
         self.id = id
         self.destination = destination
         self.messageID = messageID
         self.emoji = emoji
         self.reactor = reactor
+        self.snapshot = snapshot
     }
 }
 

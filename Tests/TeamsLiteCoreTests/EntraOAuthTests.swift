@@ -23,7 +23,7 @@ struct EntraOAuthTests {
     @Test("Microsoft Teams native sign-in uses Skype resource scopes and token claims without Graph profile lookup")
     func microsoftTeamsDesktopIdentity() async throws {
         let tenantID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
-        let payload = Data(#"{"tid":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","oid":"user-teams","name":"Teams User"}"#.utf8)
+        let payload = Data(#"{"tid":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","oid":"user-teams","name":"Teams User","upn":"teams@example.test"}"#.utf8)
             .base64EncodedString()
             .replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_")
@@ -73,6 +73,7 @@ struct EntraOAuthTests {
         )
         #expect(profile.displayName == "SBB")
         #expect(profile.userDisplayName == "Teams User")
+        #expect(profile.userEmail == "teams@example.test")
         #expect(profile.userID == UserID("user-teams"))
         #expect(profile.tenantID == TenantID(tenantID))
         #expect(transport.recordedRequests().map { $0.url?.path } == ["/organizations/oauth2/v2.0/token"])
@@ -254,6 +255,7 @@ struct EntraOAuthTests {
         )
         #expect(profile.displayName == (isGuest ? "Guest" : "Mina Patel"))
         #expect(profile.userID == UserID("user-42"))
+        #expect(profile.userEmail == "mina@home.example")
         #expect(profile.tenantName == "Northwind Studio")
         #expect(profile.tenantID == TenantID(organizationID))
         let credentials = client.makeCredentials(

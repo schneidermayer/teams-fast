@@ -39,15 +39,16 @@ public extension AccountWorkspace {
                 from: from,
                 to: to
             )
-            guard !isSignedOut, sessionGeneration == targetGeneration else { return }
+            guard !Task.isCancelled, !isSignedOut, sessionGeneration == targetGeneration else { return }
             calendarEvents = loaded.filter { $0.key.accountID == accountID }
             calendarLoaded = true
+            calendarErrorMessage = nil
             if selectedCalendarEvent == nil {
                 selectedCalendarEventID = calendarEvents.first?.eventID
             }
             persistCacheIfConfigured()
         } catch {
-            handleLoadError(error, generation: targetGeneration)
+            handleCalendarError(error, generation: targetGeneration)
         }
     }
 
@@ -56,7 +57,7 @@ public extension AccountWorkspace {
         _ eventID: CalendarEventID,
         response: CalendarResponseStatus
     ) -> Task<Bool, Never>? {
-        guard !isSignedOut,
+        guard !isSignedOut, canEditCalendar,
               let index = calendarEvents.firstIndex(where: { $0.eventID == eventID })
         else { return nil }
 
@@ -75,11 +76,12 @@ public extension AccountWorkspace {
                     eventID: eventID,
                     response: response
                 )
-                guard !self.isSignedOut, self.sessionGeneration == targetGeneration else { return false }
+                guard !self.isSignedOut, self.sessionGeneration == targetGeneration,
+                      updated.key.accountID == self.accountID, updated.eventID == eventID else { return false }
                 if let idx = self.calendarEvents.firstIndex(where: { $0.eventID == eventID }) {
                     self.calendarEvents[idx] = updated
                 }
-                self.lastErrorMessage = nil
+                self.calendarErrorMessage = nil
                 self.persistCacheIfConfigured()
                 return true
             } catch is CancellationError {
@@ -89,7 +91,7 @@ public extension AccountWorkspace {
                 if let idx = self.calendarEvents.firstIndex(where: { $0.eventID == eventID }) {
                     self.calendarEvents[idx].responseStatus = previousStatus
                 }
-                self.lastErrorMessage = error.localizedDescription
+                self.handleCalendarError(error, generation: targetGeneration)
                 return false
             }
         }
@@ -108,7 +110,7 @@ public extension AccountWorkspace {
         notes: String = "",
         isOnlineMeeting: Bool = true
     ) async -> CalendarEvent? {
-        guard !isSignedOut else { return nil }
+        guard !isSignedOut, canEditCalendar else { return nil }
         let trimmedSubject = subject.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedSubject.isEmpty else { return nil }
 
@@ -128,22 +130,22 @@ public extension AccountWorkspace {
 
         do {
             let created = try await service.createCalendarEvent(request)
-            guard !isSignedOut, sessionGeneration == targetGeneration else { return nil }
+            guard !isSignedOut, sessionGeneration == targetGeneration, created.key.accountID == accountID else { return nil }
             calendarEvents.append(created)
             calendarEvents.sort { ($0.start, $0.eventID.rawValue) < ($1.start, $1.eventID.rawValue) }
             selectedCalendarEventID = created.eventID
-            lastErrorMessage = nil
+            calendarErrorMessage = nil
             persistCacheIfConfigured()
             return created
         } catch {
-            handleLoadError(error, generation: targetGeneration)
+            handleCalendarError(error, generation: targetGeneration)
             return nil
         }
     }
 
     @discardableResult
     func deleteCalendarEvent(_ eventID: CalendarEventID) async -> Bool {
-        guard !isSignedOut else { return false }
+        guard !isSignedOut, canEditCalendar else { return false }
         let targetGeneration = sessionGeneration
         do {
             try await service.deleteCalendarEvent(
@@ -156,12 +158,17 @@ public extension AccountWorkspace {
             if selectedCalendarEventID == eventID {
                 selectedCalendarEventID = calendarEvents.first?.eventID
             }
-            lastErrorMessage = nil
+            calendarErrorMessage = nil
             persistCacheIfConfigured()
             return true
         } catch {
-            handleLoadError(error, generation: targetGeneration)
+            handleCalendarError(error, generation: targetGeneration)
             return false
         }
+    }
+
+    private func handleCalendarError(_ error: Error, generation: SessionGeneration) {
+        guard !Task.isCancelled, !(error is CancellationError), !isSignedOut, generation == sessionGeneration else { return }
+        calendarErrorMessage = error.localizedDescription
     }
 }

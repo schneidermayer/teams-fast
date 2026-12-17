@@ -98,16 +98,17 @@ public struct EntraOAuthConfiguration: Equatable, Sendable {
         for profile: AccountProfile,
         allowSend: Bool,
         includeCalendar: Bool? = nil,
-        includeMail: Bool? = nil
+        includeMail: Bool? = nil,
+        includeChannels: Bool? = nil
     ) -> GraphClientConfiguration {
-        let nativeTeams = scopes.contains { $0.lowercased().contains("api.spaces.skype.com") }
         return GraphClientConfiguration(
             clientID: clientID,
             tenantID: profile.tenantID.rawValue,
             scopes: scopes,
             allowSend: allowSend,
-            includeCalendar: nativeTeams ? false : includeCalendar,
-            includeMail: nativeTeams ? false : includeMail,
+            includeCalendar: includeCalendar,
+            includeMail: includeMail,
+            includeChannels: includeChannels,
             baseURL: graphBaseURL
         )
     }
@@ -135,11 +136,16 @@ public struct EntraOAuthConfiguration: Equatable, Sendable {
     public static func scopes(
         allowSend: Bool,
         includeCalendar: Bool = false,
-        includeMail: Bool = false
+        includeMail: Bool = false,
+        includeChannels: Bool = false
     ) -> [String] {
         var result = ["offline_access", "User.Read", "Chat.Read"]
         if allowSend {
             result.append("ChatMessage.Send")
+        }
+        if includeChannels {
+            result += ["Team.ReadBasic.All", "Channel.ReadBasic.All", "ChannelMessage.Read.All"]
+            if allowSend { result.append("ChannelMessage.Send") }
         }
         if includeCalendar {
             result.append(allowSend ? "Calendars.ReadWrite" : "Calendars.Read")
@@ -194,11 +200,13 @@ public struct VerifiedGraphUser: Equatable, Sendable, Codable {
     public let id: String
     public let displayName: String
     public let userPrincipalName: String?
+    public let mail: String?
 
-    public init(id: String, displayName: String, userPrincipalName: String? = nil) {
+    public init(id: String, displayName: String, userPrincipalName: String? = nil, mail: String? = nil) {
         self.id = id
         self.displayName = displayName
         self.userPrincipalName = userPrincipalName
+        self.mail = mail
     }
 }
 
@@ -352,7 +360,7 @@ public struct EntraOAuthClient: Sendable {
     ) async throws -> VerifiedGraphUser {
         try await fetchProfileData(
             from: graphBaseURL.appendingPathComponent("me"),
-            fields: "id,displayName,userPrincipalName",
+            fields: "id,displayName,userPrincipalName,mail",
             accessToken: accessToken
         )
     }
@@ -376,6 +384,7 @@ public struct EntraOAuthClient: Sendable {
                 id: accountID,
                 displayName: label.isEmpty ? identity.displayName : label,
                 userDisplayName: identity.displayName,
+                userEmail: identity.email,
                 userID: UserID(identity.userID),
                 tenantID: TenantID(identity.tenantID),
                 tenantName: configuration.tenantID == EntraOAuthConfiguration.defaultTenantID ? "Microsoft Teams" : configuration.tenantID,
@@ -425,6 +434,7 @@ public struct EntraOAuthClient: Sendable {
             id: accountID,
             displayName: label.isEmpty ? userName : label,
             userDisplayName: userName,
+            userEmail: user.mail ?? user.userPrincipalName,
             userID: UserID(user.id),
             tenantID: TenantID(tenantID),
             tenantName: tenantName,
@@ -462,6 +472,7 @@ public struct EntraOAuthClient: Sendable {
         let tenantID: String
         let userID: String
         let displayName: String
+        let email: String?
     }
 
     static func nativeTeamsIdentity(fromAccessToken accessToken: String) -> NativeTeamsIdentity? {
@@ -472,9 +483,10 @@ public struct EntraOAuthClient: Sendable {
             let uniqueName: String?
             let upn: String?
             let preferredUsername: String?
+            let email: String?
 
             enum CodingKeys: String, CodingKey {
-                case tid, oid, name, upn
+                case tid, oid, name, upn, email
                 case uniqueName = "unique_name"
                 case preferredUsername = "preferred_username"
             }
@@ -487,7 +499,10 @@ public struct EntraOAuthClient: Sendable {
         let name = [claims.name, claims.uniqueName, claims.upn, claims.preferredUsername]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .first { !$0.isEmpty } ?? "Work account"
-        return NativeTeamsIdentity(tenantID: tid, userID: oid, displayName: name)
+        let email = [claims.email, claims.preferredUsername, claims.uniqueName, claims.upn]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { $0.contains("@") && !$0.localizedCaseInsensitiveContains("#EXT#") }
+        return NativeTeamsIdentity(tenantID: tid, userID: oid, displayName: name, email: email)
     }
 
     static func tenantID(fromAccessToken accessToken: String) -> String? {
@@ -638,42 +653,93 @@ public actor RefreshingGraphTokenProvider: GraphTokenProvider {
         self.now = now
     }
 
+    // A native account has two audiences but only one rotating refresh token.
+    // Keep Graph bearer tokens in memory and serialize refreshes for each account.
+    private var graphTokens: [AccountID: (token: String, expiry: Date)] = [:]
+    private var refreshes: [AccountID: (graph: Bool, task: Task<String, Error>)] = [:]
+
     public func accessToken(for accountID: AccountID) async throws -> String {
-        guard let credentials = try store.load(for: accountID) else {
+        try await token(for: accountID, additionalGraphResource: false)
+    }
+
+    fileprivate func token(for accountID: AccountID, additionalGraphResource graph: Bool) async throws -> String {
+        try Task.checkCancellation()
+        guard let credentials = try store.load(for: accountID), credentials.accountID == accountID else {
             throw ChatServiceError.unavailable("Sign-in required for this account.")
         }
 
         let checkDate = now().addingTimeInterval(expirySkewSeconds)
-        let trimmedAccess = credentials.accessToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedAccess.isEmpty && !credentials.isExpired(asOf: checkDate) {
-            return trimmedAccess
+        if graph {
+            if let cached = graphTokens[accountID], cached.expiry > checkDate { return cached.token }
+        } else {
+            let primary = credentials.accessToken.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !primary.isEmpty && !credentials.isExpired(asOf: checkDate) { return primary }
         }
-
+        if let pending = refreshes[accountID] {
+            if pending.graph == graph { return try await pending.task.value }
+            _ = await pending.task.result
+            return try await token(for: accountID, additionalGraphResource: graph)
+        }
         guard let refreshToken = credentials.refreshToken?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !refreshToken.isEmpty
-        else {
-            throw ChatServiceError.unavailable("Session token expired — please sign in again.")
+              !refreshToken.isEmpty else {
+            throw ChatServiceError.unavailable("Please sign in again to refresh this account.")
         }
+        let task = Task<String, Error> {
+            defer { refreshes[accountID] = nil }
+            let requestConfiguration = graph ? EntraOAuthConfiguration(
+                clientID: configuration.clientID,
+                tenantID: configuration.tenantID,
+                scopes: ["offline_access", "https://graph.microsoft.com/.default"],
+                authorityHost: configuration.authorityHost
+            ) : configuration
+            do {
+                let response = try await oauthClient.refreshTokens(
+                    refreshToken: refreshToken,
+                    configuration: requestConfiguration
+                )
+                // An account removed or replaced during a refresh must stay removed.
+                guard try store.load(for: accountID) == credentials else { throw CancellationError() }
+                let access = response.accessToken.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !access.isEmpty else { throw ChatServiceError.unavailable("Missing access token.") }
+                if graph {
+                    if let rotated = response.refreshToken, rotated != refreshToken {
+                        try store.save(StoredAccountCredentials(
+                            accountID: accountID, tenantID: credentials.tenantID, userID: credentials.userID,
+                            accessToken: credentials.accessToken, refreshToken: rotated,
+                            expiresAt: credentials.expiresAt, scopes: credentials.scopes
+                        ))
+                    }
+                    if let seconds = response.expiresIn {
+                        graphTokens[accountID] = (access, now().addingTimeInterval(TimeInterval(seconds)))
+                    }
+                } else {
+                    try store.save(oauthClient.makeCredentials(
+                        accountID: accountID,
+                        tenantID: credentials.tenantID,
+                        userID: credentials.userID,
+                        tokenResponse: response,
+                        fallbackRefreshToken: refreshToken,
+                        fallbackScopes: credentials.scopes
+                    ))
+                }
+                return access
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                let resource = graph ? "Microsoft Graph" : "Session"
+                throw ChatServiceError.unavailable("\(resource) refresh failed. Please sign in again (\(error.localizedDescription)).")
+            }
+        }
+        refreshes[accountID] = (graph, task)
+        return try await task.value
+    }
+}
 
-        do {
-            let response = try await oauthClient.refreshTokens(
-                refreshToken: refreshToken,
-                configuration: configuration
-            )
-            let updated = oauthClient.makeCredentials(
-                accountID: credentials.accountID,
-                tenantID: credentials.tenantID,
-                userID: credentials.userID,
-                tokenResponse: response,
-                fallbackRefreshToken: refreshToken,
-                fallbackScopes: credentials.scopes
-            )
-            try store.save(updated)
-            return updated.accessToken
-        } catch let error as ChatServiceError {
-            throw error
-        } catch {
-            throw ChatServiceError.unavailable("Session refresh failed — please sign in again (\(error.localizedDescription)).")
-        }
+/// Uses the signed-in Teams account's existing delegated Graph permissions.
+struct SupplementalGraphTokenProvider: GraphTokenProvider {
+    let session: RefreshingGraphTokenProvider
+
+    func accessToken(for accountID: AccountID) async throws -> String {
+        try await session.token(for: accountID, additionalGraphResource: true)
     }
 }

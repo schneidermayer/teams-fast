@@ -111,6 +111,10 @@ public final class AppCoordinator {
         transport: any HTTPTransport = URLSessionHTTPTransport(),
         oauthClient: EntraOAuthClient = EntraOAuthClient()
     ) throws -> AccountWorkspace {
+        guard credentials.accountID == profile.id, credentials.userID == profile.userID,
+              credentials.tenantID == profile.tenantID else {
+            throw ChatServiceError.unavailable("The sign-in does not match this workspace.")
+        }
         let store: any CredentialStore = credentialStore ?? InMemoryCredentialStore()
         try store.save(credentials)
 
@@ -136,7 +140,9 @@ public final class AppCoordinator {
         var restored: [AccountWorkspace] = []
         for record in records {
             guard workspaces[record.id] == nil else { continue }
-            guard (try? store.load(for: record.id)) != nil else { continue }
+            guard let credentials = try? store.load(for: record.id),
+                  credentials.accountID == record.id, credentials.userID == record.profile.userID,
+                  credentials.tenantID == record.profile.tenantID else { continue }
 
             let workspace = addGraphAccount(record, store: store, transport: transport, oauthClient: oauthClient)
             workspace.hydrateFromCacheOnly()
@@ -164,12 +170,23 @@ public final class AppCoordinator {
         )
         let service: any ChatService
         if config.usesNativeTeamsChat {
-            service = TeamsNativeChatService(
+            let chat = TeamsNativeChatService(
                 profile: record.profile,
                 configuration: config,
                 tokenProvider: provider,
                 transport: transport
             )
+            if config.includeCalendar || config.includeMail || config.includeChannels {
+                service = GraphChatService(
+                    profile: record.profile,
+                    configuration: config,
+                    tokenProvider: SupplementalGraphTokenProvider(session: provider),
+                    nativeChat: chat,
+                    transport: transport
+                )
+            } else {
+                service = chat
+            }
         } else {
             service = GraphChatService(
                 profile: record.profile,

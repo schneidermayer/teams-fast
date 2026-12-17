@@ -416,6 +416,8 @@ private final class TimelineRowCellView: NSTableCellView {
         currentMessageID = message.messageID
         currentMeetingURL = row.meetingURL
         currentReactions = message.reactions
+        let writable = view.workspace.canSend(in: view.conversation.chatID)
+        addReactionButton.isHidden = !writable
         onReply = view.onReplyInThread
         onToggleReaction = view.onToggleReaction
         onOpenMeeting = view.onOpenMeetingURL
@@ -432,7 +434,7 @@ private final class TimelineRowCellView: NSTableCellView {
         bodyLabel.stringValue = message.body
         bodyLabel.font = NSFont.systemFont(ofSize: isReplyRow ? 12.5 : 13.5)
 
-        if case .rootMessage(_, let count, _) = row, view.conversation.kind == .channel || count > 0 {
+        if writable, case .rootMessage(_, let count, _) = row, isChannelConversation {
             replyButton.isHidden = false
             replyButton.title = count == 0 ? "↩ Reply in thread" : "↩ Reply (\(count))"
             replyButton.contentTintColor = isReplyingHere ? toneColor : .secondaryLabelColor
@@ -600,6 +602,7 @@ private final class TimelineRowCellView: NSTableCellView {
                 let reaction = reactions[idx]
                 let isMine = reaction.contains(userID: currentUserID)
                 button.isHidden = false
+                button.isEnabled = !addReactionButton.isHidden
                 button.tag = idx
                 button.title = "\(reaction.emoji) \(reaction.count)"
                 button.layer?.backgroundColor = (isMine ? toneColor.withAlphaComponent(0.16) : NSColor.labelColor.withAlphaComponent(0.06)).cgColor

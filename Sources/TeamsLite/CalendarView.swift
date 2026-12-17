@@ -8,6 +8,8 @@ struct CalendarView: View {
 
     @State private var isNewMeetingPresented = false
     @State private var pendingMeetingHandoff: MeetingHandoffRequest?
+    @State private var lastFocusDate: Date?
+    @State private var pendingDeletion: CalendarEvent?
 
     private let calendar = Calendar.current
 
@@ -25,6 +27,15 @@ struct CalendarView: View {
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
+                if let error = workspace.calendarErrorMessage {
+                    HStack {
+                        Text(error).font(.callout).textSelection(.enabled)
+                        Spacer()
+                        Button("Retry") { Task { await workspace.loadCalendar() } }
+                            .disabled(workspace.isLoadingCalendar)
+                    }
+                    .padding(10)
+                }
                 HStack(spacing: 0) {
                     calendarBody
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -38,8 +49,29 @@ struct CalendarView: View {
             }
         }
         .background(TeamsPalette.canvas)
+        .task(id: workspace.calendarFocusDate) {
+            let changed = lastFocusDate != nil && lastFocusDate != workspace.calendarFocusDate
+            lastFocusDate = workspace.calendarFocusDate
+            if changed || (!workspace.calendarLoaded && !workspace.isLoadingCalendar) {
+                await workspace.loadCalendar()
+            }
+        }
         .sheet(isPresented: $isNewMeetingPresented) {
             NewCalendarEventSheet(workspace: workspace)
+        }
+        .confirmationDialog(
+            "Delete meeting?",
+            isPresented: Binding(
+                get: { pendingDeletion != nil },
+                set: { if !$0 { pendingDeletion = nil } }
+            ),
+            presenting: pendingDeletion
+        ) { event in
+            Button("Delete", role: .destructive) {
+                Task { await workspace.deleteCalendarEvent(event.eventID) }
+            }
+        } message: { event in
+            Text("Delete “\(event.subject)” from \(workspace.profile.displayName)? If you organized the meeting, attendees will receive a cancellation.")
         }
         .alert(
             "Open Meeting in Browser",
@@ -92,6 +124,8 @@ struct CalendarView: View {
 
             Spacer()
 
+            if workspace.isLoadingCalendar { ProgressView().controlSize(.small) }
+
             Picker("View", selection: Binding(
                 get: { workspace.calendarViewMode },
                 set: { workspace.calendarViewMode = $0 }
@@ -113,7 +147,7 @@ struct CalendarView: View {
             .buttonStyle(.borderedProminent)
             .tint(TeamsPalette.brand)
             .controlSize(.small)
-            .disabled(workspace.isReadOnly || !workspace.supportsCalendar)
+            .disabled(!workspace.canEditCalendar)
         }
         .padding(.horizontal, 16)
         .frame(height: 50)
@@ -171,6 +205,24 @@ struct CalendarView: View {
 
             Divider()
 
+            if days.contains(where: { workspace.events(on: $0).contains(where: \.isAllDay) }) {
+                HStack(alignment: .top, spacing: 0) {
+                    Text("All day").font(.caption).frame(width: 54)
+                    ForEach(days, id: \.self) { day in
+                        VStack {
+                            ForEach(workspace.events(on: day).filter(\.isAllDay)) { event in
+                                Button(event.subject) { workspace.selectCalendarEvent(event.eventID) }
+                                    .lineLimit(1)
+                                    .controlSize(.small)
+                            }
+                        }.frame(maxWidth: .infinity)
+                    }
+                }
+                .padding(.vertical, 4)
+                .padding(.trailing, 10)
+                Divider()
+            }
+
             ScrollView {
                 ZStack(alignment: .topLeading) {
                     // Hour grid lines
@@ -205,7 +257,7 @@ struct CalendarView: View {
                                         Rectangle().fill(Color.primary.opacity(0.06)).frame(width: 1)
                                     }
 
-                                ForEach(dayEvents) { event in
+                                ForEach(dayEvents.filter { !$0.isAllDay }) { event in
                                     eventBlock(event, startHour: startHour, hourHeight: hourHeight)
                                 }
                             }
@@ -367,9 +419,9 @@ struct CalendarView: View {
                         Text(event.subject)
                             .font(.system(size: 16, weight: .bold))
                         Spacer()
-                        if !workspace.isReadOnly {
+                        if workspace.canEditCalendar {
                             Button(role: .destructive) {
-                                Task { @MainActor in _ = await workspace.deleteCalendarEvent(event.eventID) }
+                                pendingDeletion = event
                             } label: {
                                 Image(systemName: "trash")
                                     .foregroundStyle(.secondary)
@@ -490,7 +542,7 @@ struct CalendarView: View {
         .buttonStyle(.bordered)
         .tint(isSelected ? TeamsPalette.brand : .secondary)
         .controlSize(.small)
-        .disabled(workspace.isReadOnly)
+        .disabled(!workspace.canEditCalendar)
     }
 
     private func shiftFocus(by delta: Int) {
@@ -526,6 +578,7 @@ private struct NewCalendarEventSheet: View {
     @State private var notes = ""
     @State private var isOnlineMeeting = true
     @State private var isSaving = false
+    @State private var saveError: String?
 
     init(workspace: AccountWorkspace) {
         self.workspace = workspace
@@ -548,8 +601,8 @@ private struct NewCalendarEventSheet: View {
             Form {
                 TextField("Title", text: $subject)
                 Toggle("All day", isOn: $isAllDay)
-                DatePicker("Starts", selection: $start)
-                DatePicker("Ends", selection: $end, in: start...)
+                DatePicker("Starts", selection: $start, displayedComponents: isAllDay ? [.date] : [.date, .hourAndMinute])
+                DatePicker("Ends", selection: $end, in: start..., displayedComponents: isAllDay ? [.date] : [.date, .hourAndMinute])
                 TextField("Attendees (comma-separated emails)", text: $attendees)
                 TextField("Location", text: $location)
                 Toggle("Teams online meeting", isOn: $isOnlineMeeting)
@@ -557,14 +610,22 @@ private struct NewCalendarEventSheet: View {
                     .lineLimit(3...5)
             }
             .formStyle(.grouped)
+            .disabled(isSaving)
+
+            if let saveError {
+                Text(saveError).font(.callout).foregroundStyle(.red).textSelection(.enabled)
+            }
 
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
+                    .disabled(isSaving)
                 Button("Save") {
+                    guard !isSaving else { return }
+                    isSaving = true
+                    saveError = nil
                     Task { @MainActor in
-                        isSaving = true
                         let emails = attendees.split(whereSeparator: { $0 == "," || $0 == ";" })
                             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                             .filter { !$0.isEmpty }
@@ -580,15 +641,17 @@ private struct NewCalendarEventSheet: View {
                         )
                         isSaving = false
                         if created != nil { dismiss() }
+                        else { saveError = workspace.calendarErrorMessage ?? "Could not save the meeting." }
                     }
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(TeamsPalette.brand)
                 .keyboardShortcut(.defaultAction)
-                .disabled(subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSaving)
+                .disabled(!workspace.canEditCalendar || subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSaving)
             }
         }
         .padding(20)
         .frame(width: 480)
+        .interactiveDismissDisabled(isSaving)
     }
 }

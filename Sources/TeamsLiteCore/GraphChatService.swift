@@ -7,21 +7,24 @@ public struct GraphClientConfiguration: Equatable, Sendable, Codable {
     public let allowSend: Bool
     public let includeCalendar: Bool
     public let includeMail: Bool
+    public let includeChannels: Bool
     public let usesNativeTeamsChat: Bool
     public let baseURL: URL
 
     public init(
         clientID: String,
         tenantID: String,
-        scopes: [String] = ["Chat.Read"],
+        scopes: [String]? = nil,
         allowSend: Bool = false,
         includeCalendar: Bool? = nil,
         includeMail: Bool? = nil,
+        includeChannels: Bool? = nil,
         usesNativeTeamsChat: Bool? = nil,
         baseURL: URL = URL(string: "https://graph.microsoft.com/v1.0")!
     ) {
         self.clientID = clientID
         self.tenantID = tenantID
+        let scopes = scopes ?? (allowSend ? ["Chat.Read", "ChatMessage.Send"] : ["Chat.Read"])
         self.scopes = scopes
         self.allowSend = allowSend
         self.includeCalendar = includeCalendar ?? scopes.contains {
@@ -32,25 +35,55 @@ public struct GraphClientConfiguration: Equatable, Sendable, Codable {
             let scope = $0.lowercased()
             return scope.hasSuffix("/.default") && scope.contains("graph.microsoft.com") || scope.split(separator: "/").last?.hasPrefix("mail.") == true
         }
+        self.includeChannels = includeChannels ?? scopes.contains {
+            $0.split(separator: "/").last?.lowercased() == "channelmessage.read.all"
+        }
         self.usesNativeTeamsChat = usesNativeTeamsChat ?? scopes.contains { $0.lowercased().contains("api.spaces.skype.com") }
         self.baseURL = baseURL
     }
 
+    // Native accounts request a separate Graph .default token on demand.
+    // For static grants the server decides which enabled operations are permitted.
+    private func allowsWrite(_ permission: String) -> Bool {
+        allowSend && (usesNativeTeamsChat || scopes.contains {
+            $0.lowercased() == "https://graph.microsoft.com/.default" ||
+                $0.split(separator: "/").last?.lowercased() == permission.lowercased()
+        })
+    }
+
+    public var canSendChatMessages: Bool { allowsWrite("ChatMessage.Send") || allowsWrite("Chat.ReadWrite") }
+    public var canEditCalendar: Bool { includeCalendar && allowsWrite("Calendars.ReadWrite") }
+    public var canEditMail: Bool { includeMail && allowsWrite("Mail.ReadWrite") }
+    public var canSendMail: Bool { includeMail && allowsWrite("Mail.Send") }
+    public var canSendChannelMessages: Bool { includeChannels && allowsWrite("ChannelMessage.Send") }
+
     private enum CodingKeys: String, CodingKey {
-        case clientID, tenantID, scopes, allowSend, includeCalendar, includeMail, usesNativeTeamsChat, baseURL
+        case clientID, tenantID, scopes, allowSend, includeCalendar, includeMail, includeChannels, usesNativeTeamsChat, baseURL
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let scopes = try container.decode([String].self, forKey: .scopes)
+        let clientID = try container.decode(String.self, forKey: .clientID)
+        // Older native sign-ins had all features forced off and no user-facing switches.
+        // Never override an explicit choice saved by the new sheet or a Graph registration.
+        let native = try container.decodeIfPresent(Bool.self, forKey: .usesNativeTeamsChat)
+        let allowSend = try container.decodeIfPresent(Bool.self, forKey: .allowSend) ?? false
+        let calendar = try container.decodeIfPresent(Bool.self, forKey: .includeCalendar)
+        let mail = try container.decodeIfPresent(Bool.self, forKey: .includeMail)
+        let legacyNative = native == true && !container.contains(.includeChannels) &&
+            !allowSend && calendar == false && mail == false &&
+            clientID.lowercased() == EntraOAuthConfiguration.microsoftTeamsClientID &&
+            scopes.contains("https://api.spaces.skype.com/.default")
         self.init(
-            clientID: try container.decode(String.self, forKey: .clientID),
+            clientID: clientID,
             tenantID: try container.decode(String.self, forKey: .tenantID),
             scopes: scopes,
-            allowSend: try container.decodeIfPresent(Bool.self, forKey: .allowSend) ?? false,
-            includeCalendar: try container.decodeIfPresent(Bool.self, forKey: .includeCalendar),
-            includeMail: try container.decodeIfPresent(Bool.self, forKey: .includeMail),
-            usesNativeTeamsChat: try container.decodeIfPresent(Bool.self, forKey: .usesNativeTeamsChat),
+            allowSend: legacyNative || allowSend,
+            includeCalendar: legacyNative ? true : calendar,
+            includeMail: legacyNative ? true : mail,
+            includeChannels: legacyNative ? true : try container.decodeIfPresent(Bool.self, forKey: .includeChannels),
+            usesNativeTeamsChat: native,
             baseURL: try container.decode(URL.self, forKey: .baseURL)
         )
     }
@@ -111,9 +144,16 @@ public actor GraphChatService: ChatService {
     public let profile: AccountProfile
     public let configuration: GraphClientConfiguration
 
-    public nonisolated var isReadOnly: Bool { !configuration.allowSend }
+    public nonisolated var isReadOnly: Bool { !configuration.canSendChatMessages }
     public nonisolated var supportsCalendar: Bool { configuration.includeCalendar }
     public nonisolated var supportsMail: Bool { configuration.includeMail }
+    public nonisolated var supportsChannels: Bool { configuration.includeChannels }
+    public nonisolated var canEditCalendar: Bool { configuration.canEditCalendar }
+    public nonisolated var canEditMail: Bool { configuration.canEditMail }
+    public nonisolated var canSendMail: Bool { configuration.canSendMail }
+    public nonisolated var canSendChannelMessages: Bool { configuration.canSendChannelMessages }
+
+    private let nativeChat: TeamsNativeChatService?
 
     private let tokenProvider: any GraphTokenProvider
     private let transport: any HTTPTransport
@@ -123,11 +163,13 @@ public actor GraphChatService: ChatService {
         profile: AccountProfile,
         configuration: GraphClientConfiguration,
         tokenProvider: any GraphTokenProvider,
+        nativeChat: TeamsNativeChatService? = nil,
         transport: any HTTPTransport = URLSessionHTTPTransport()
     ) {
         self.profile = profile
         self.configuration = configuration
         self.tokenProvider = tokenProvider
+        self.nativeChat = nativeChat
         self.transport = transport
     }
 
@@ -138,16 +180,20 @@ public actor GraphChatService: ChatService {
         sessionGeneration: SessionGeneration
     ) async throws -> [Conversation] {
         try verifyAccount(accountID)
+        if let nativeChat {
+            return try await nativeChat.listConversations(accountID: accountID, sessionGeneration: sessionGeneration)
+        }
         let url = try endpoint(["me", "chats"], query: [("$top", "50"), ("$expand", "members")])
-        let data = try await sendRequest("GET", url: url)
-        let response = try decode(GraphListResponse<GraphChatDTO>.self, from: data)
+        let chats = try await listAll(GraphChatDTO.self, url: url)
         let now = Date()
+        var seen = Set<String>()
 
-        return response.value.map { dto in
+        return chats.compactMap { dto in
+            guard seen.insert(dto.id).inserted else { return nil }
             let kind: ConversationKind = dto.chatType?.lowercased() == "oneonone" ? .direct : .group
             let members = dto.members ?? []
             let participants = members.compactMap { trimmed($0.displayName) }
-            let otherMembers = members.compactMap { $0.userId == profile.userID.rawValue ? nil : trimmed($0.displayName) }
+            let otherMembers = members.compactMap { isCurrentUser($0.userId) ? nil : trimmed($0.displayName) }
 
             let title: String
             if let topic = trimmed(dto.topic) {
@@ -186,12 +232,88 @@ public actor GraphChatService: ChatService {
         }
     }
 
+    public func listChannels(
+        accountID: AccountID,
+        sessionGeneration: SessionGeneration
+    ) async throws -> [Conversation] {
+        try verifyAccount(accountID)
+        guard configuration.includeChannels else { return [] }
+        let teams = try await listAll(GraphTeamDTO.self, url: endpoint(["me", "joinedTeams"]))
+        var result: [Conversation] = []
+        var seen = Set<ChatID>()
+        var teamError: ChatServiceError?
+        for team in teams {
+            let url = try endpoint(
+                ["teams", team.id, "channels"],
+                query: [("$select", "id,displayName,createdDateTime")]
+            )
+            let channels: [GraphChannelDTO]
+            do {
+                channels = try await listAll(GraphChannelDTO.self, url: url)
+            } catch let error as ChatServiceError {
+                // Membership in a team can change between discovery and loading its channels.
+                // Preserve channels from the other teams, but stop immediately on rate limits.
+                guard case .unavailable = error else { throw error }
+                teamError = teamError ?? error
+                continue
+            }
+            for channel in channels {
+                let chatID = ChatID("graph-channel/\(team.id)/\(channel.id)")
+                guard seen.insert(chatID).inserted else { continue }
+                result.append(Conversation(
+                    key: ConversationKey(accountID: accountID, chatID: chatID),
+                    kind: .channel,
+                    title: trimmed(channel.displayName) ?? channel.id,
+                    subtitle: trimmed(team.displayName) ?? team.id,
+                    lastActivityAt: Self.parseISO8601(channel.createdDateTime) ?? .distantPast
+                ))
+            }
+        }
+        if result.isEmpty, let teamError { throw teamError }
+        return result
+    }
+
+    // Persist both IDs in the conversation key so cached destinations work before rediscovery.
+    nonisolated static func isChannel(_ chatID: ChatID) -> Bool {
+        chatID.rawValue.hasPrefix("graph-channel/")
+    }
+
+    nonisolated static func channelID(_ chatID: ChatID) -> String? {
+        channelAddress(chatID)?.channel
+    }
+
+    private nonisolated static func channelAddress(_ chatID: ChatID) -> (team: String, channel: String)? {
+        guard isChannel(chatID) else { return nil }
+        let parts = chatID.rawValue.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 3, !parts[1].isEmpty, !parts[2].isEmpty else { return nil }
+        return (String(parts[1]), String(parts[2]))
+    }
+
+    private func messagesPath(_ chatID: ChatID, replyingTo root: MessageID? = nil) throws -> [String] {
+        guard Self.isChannel(chatID) else {
+            guard root == nil else {
+                throw ChatServiceError.sendFailed("Microsoft Graph supports threaded replies in channels only.")
+            }
+            return ["chats", chatID.rawValue, "messages"]
+        }
+        guard configuration.includeChannels, let address = Self.channelAddress(chatID) else {
+            throw ChatServiceError.conversationNotFound(chatID)
+        }
+        var path = ["teams", address.team, "channels", address.channel, "messages"]
+        if let root { path += [root.rawValue, "replies"] }
+        return path
+    }
+
     public func fetchMessages(
         for destination: Destination,
         limit: Int,
         before messageID: MessageID?
     ) async throws -> MessagePage {
         try verifyAccount(destination.accountID)
+        let isChannel = Self.isChannel(destination.chatID)
+        if let nativeChat, !isChannel {
+            return try await nativeChat.fetchMessages(for: destination, limit: limit, before: messageID)
+        }
 
         let requestURL: URL
         if messageID != nil {
@@ -204,40 +326,29 @@ public actor GraphChatService: ChatService {
             }
             requestURL = nextLink
         } else {
-            let capped = max(1, min(limit, 50))
-            requestURL = try endpoint(
-                ["me", "chats", destination.chatID.rawValue, "messages"],
-                query: [("$top", String(capped))]
-            )
+            var query = [("$top", String(max(1, min(limit, 50))))]
+            if isChannel { query.append(("$expand", "replies")) }
+            let path = try messagesPath(destination.chatID)
+            requestURL = try endpoint(isChannel ? path : ["me"] + path, query: query)
         }
 
         let data = try await sendRequest("GET", url: requestURL)
         let response = try decode(GraphListResponse<GraphChatMessageDTO>.self, from: data)
 
-        var parsed: [ChatMessage] = response.value.compactMap { dto in
-            guard dto.messageType?.lowercased() != "systemeventmessage" else { return nil }
-            let raw = dto.body?.content ?? ""
-            let plain = dto.body?.contentType?.lowercased() == "html"
-                ? Self.stripHTML(raw)
-                : raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !plain.isEmpty else { return nil }
-
-            return ChatMessage(
-                key: MessageKey(accountID: profile.id, chatID: destination.chatID, messageID: MessageID(dto.id)),
-                senderName: dto.from?.user?.displayName ?? "Unknown",
-                isFromCurrentUser: dto.from?.user?.id == profile.userID.rawValue,
-                body: plain,
-                timestamp: Self.parseISO8601(dto.createdDateTime) ?? Date(),
-                parentMessageID: dto.replyToId.map(MessageID.init)
-            )
+        var parsed: [ChatMessage] = []
+        for dto in response.value {
+            if let message = mapMessage(dto, in: destination.chatID) { parsed.append(message) }
+            guard isChannel else { continue }
+            var replies = dto.replies ?? []
+            if let link = dto.repliesNextLink,
+               let next = trustedNextLink(link, for: requestURL.appending(component: dto.id).appending(component: "replies")) {
+                replies += try await listAll(GraphChatMessageDTO.self, url: next)
+            }
+            parsed += replies.compactMap { mapMessage($0, in: destination.chatID, parent: MessageID(dto.id)) }
         }
         parsed.sort { $0.timestamp < $1.timestamp }
 
-        if let rawNext = response.nextLink, let nextURL = URL(string: rawNext), isTrustedGraphURL(nextURL) {
-            nextLinkByChat[destination.chatID] = nextURL
-        } else {
-            nextLinkByChat.removeValue(forKey: destination.chatID)
-        }
+        nextLinkByChat[destination.chatID] = trustedNextLink(response.nextLink, for: requestURL)
 
         return MessagePage(
             conversationKey: destination.conversationKey,
@@ -246,11 +357,55 @@ public actor GraphChatService: ChatService {
         )
     }
 
-    public func sendReply(_ command: SendReplyCommand) async throws -> ChatMessage {
-        try requireWritable("This Graph connection is in read-only mode (Chat.Read). Enable ChatMessage.Send only with tenant authorization.")
-        try verifyAccount(command.destination.accountID)
+    private func isCurrentUser(_ userID: String?) -> Bool {
+        userID?.caseInsensitiveCompare(profile.userID.rawValue) == .orderedSame
+    }
 
-        let url = try endpoint(["me", "chats", command.destination.chatID.rawValue, "messages"])
+    private func mapMessage(_ dto: GraphChatMessageDTO, in chatID: ChatID, parent: MessageID? = nil) -> ChatMessage? {
+        guard dto.messageType?.lowercased() != "systemeventmessage" else { return nil }
+        let raw = dto.body?.content ?? ""
+        let plain = dto.body?.contentType?.lowercased() == "html"
+            ? Self.stripHTML(raw)
+            : raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !plain.isEmpty else { return nil }
+        var message = ChatMessage(
+            key: MessageKey(accountID: profile.id, chatID: chatID, messageID: MessageID(dto.id)),
+            senderName: trimmed(dto.from?.user?.displayName) ?? "Unknown",
+            isFromCurrentUser: isCurrentUser(dto.from?.user?.id),
+            body: plain,
+            timestamp: Self.parseISO8601(dto.createdDateTime) ?? Date(),
+            parentMessageID: parent ?? dto.replyToId.map(MessageID.init)
+        )
+        for reaction in dto.reactions ?? [] {
+            guard let emoji = reaction.emoji, let id = trimmed(reaction.user?.user?.id) else { continue }
+            let mine = isCurrentUser(id)
+            let name = trimmed(reaction.user?.user?.displayName) ?? (mine ? profile.userDisplayName : "Unknown")
+            let reactor = ReactionReactor(userID: mine ? profile.userID : UserID(id), displayName: name)
+            message.setReaction(emoji, from: reactor, isAdded: true)
+        }
+        return message
+    }
+
+    private func requireMessagingPermission(for chatID: ChatID) throws {
+        if Self.isChannel(chatID) {
+            guard configuration.canSendChannelMessages else {
+                throw ChatServiceError.readOnlyMode("Sending and reacting in channels requires ChannelMessage.Send.")
+            }
+        } else if isReadOnly {
+            throw ChatServiceError.readOnlyMode("Sending and reactions are disabled for this account.")
+        }
+    }
+
+    public func sendReply(_ command: SendReplyCommand) async throws -> ChatMessage {
+        let destination = command.destination
+        try verifyAccount(destination.accountID)
+        if let nativeChat, !Self.isChannel(destination.chatID) {
+            return try await nativeChat.sendReply(command)
+        }
+        try requireMessagingPermission(for: destination.chatID)
+        guard trimmed(command.body) != nil else { throw ChatServiceError.sendFailed("Enter a message.") }
+
+        let url = try endpoint(messagesPath(destination.chatID, replyingTo: destination.threadRootMessageID))
         let payload = GraphSendMessageRequest(body: GraphMessageBodyDTO(contentType: "text", content: command.body))
         let data = try await sendRequest("POST", url: url, body: payload)
         let dto = try decode(GraphChatMessageDTO.self, from: data)
@@ -266,9 +421,39 @@ public actor GraphChatService: ChatService {
     }
 
     public func toggleReaction(_ command: ToggleReactionCommand) async throws -> ChatMessage {
-        throw ChatServiceError.readOnlyMode(
-            "Reactions over Microsoft Graph require separate API permission review and are disabled in read-only preview."
-        )
+        let destination = command.destination
+        try verifyAccount(destination.accountID)
+        if let nativeChat, !Self.isChannel(destination.chatID) {
+            return try await nativeChat.toggleReaction(command)
+        }
+        try requireMessagingPermission(for: destination.chatID)
+        let key = MessageKey(accountID: profile.id, chatID: destination.chatID, messageID: command.messageID)
+        guard command.reactor.userID == profile.userID,
+              destination.targetMessageID == nil || destination.targetMessageID == command.messageID,
+              command.snapshot == nil || command.snapshot?.key == key
+        else {
+            throw ChatServiceError.unavailable("Reaction does not match this account and message.")
+        }
+
+        let root = command.snapshot?.parentMessageID ?? destination.threadRootMessageID
+        let path = try messagesPath(destination.chatID, replyingTo: root) + [command.messageID.rawValue]
+        var message: ChatMessage
+        if let snapshot = command.snapshot {
+            message = snapshot
+        } else {
+            let data = try await sendRequest("GET", url: endpoint(path))
+            let dto = try decode(GraphChatMessageDTO.self, from: data)
+            guard let current = mapMessage(dto, in: destination.chatID, parent: root), current.key == key else {
+                throw ChatServiceError.messageNotFound(command.messageID)
+            }
+            message = current
+        }
+        let add = !message.hasReaction(command.emoji, from: profile.userID)
+        let url = try endpoint(path + [add ? "setReaction" : "unsetReaction"])
+        _ = try await sendRequest("POST", url: url, body: ["reactionType": command.emoji])
+        // Graph returns a 204 response with no message body.
+        message.setReaction(command.emoji, from: command.reactor, isAdded: add)
+        return message
     }
 
     public nonisolated func events(
@@ -290,15 +475,15 @@ public actor GraphChatService: ChatService {
         to: Date
     ) async throws -> [CalendarEvent] {
         try verifyAccount(accountID)
+        guard supportsCalendar else { throw ChatServiceError.unavailable("Calendar access is disabled.") }
         let url = try endpoint(["me", "calendarView"], query: [
             ("startDateTime", Self.formatISO8601(from)),
             ("endDateTime", Self.formatISO8601(to)),
             ("$top", "50"),
             ("$orderby", "start/dateTime"),
         ])
-        let data = try await sendRequest("GET", url: url, headers: ["Prefer": "outlook.timezone=\"UTC\""])
-        let response = try decode(GraphListResponse<GraphEventDTO>.self, from: data)
-        return response.value.map(mapEvent)
+        let events = try await listAll(GraphEventDTO.self, url: url, headers: ["Prefer": "outlook.timezone=\"UTC\""])
+        return events.map(mapEvent)
     }
 
     public func respondToCalendarEvent(
@@ -307,7 +492,7 @@ public actor GraphChatService: ChatService {
         eventID: CalendarEventID,
         response: CalendarResponseStatus
     ) async throws -> CalendarEvent {
-        try requireWritable("Calendar responses require Calendars.ReadWrite.")
+        guard configuration.canEditCalendar else { throw ChatServiceError.readOnlyMode("Calendar responses require Calendars.ReadWrite.") }
         try verifyAccount(accountID)
         let action: String
         switch response {
@@ -317,31 +502,38 @@ public actor GraphChatService: ChatService {
         case .none, .organizer:
             throw ChatServiceError.sendFailed("Unsupported calendar RSVP status.")
         }
-        let url = try endpoint(["me", "events", eventID.rawValue, action])
-        _ = try await sendRequest("POST", url: url, body: GraphEventRSVPRequest(sendResponse: true))
-
+        // Graph returns 202 with no event. A decline can remove the event immediately.
         let fetchURL = try endpoint(["me", "events", eventID.rawValue])
         let data = try await sendRequest("GET", url: fetchURL, headers: ["Prefer": "outlook.timezone=\"UTC\""])
         var event = mapEvent(try decode(GraphEventDTO.self, from: data))
+        try Task.checkCancellation()
+        let url = try endpoint(["me", "events", eventID.rawValue, action])
+        _ = try await sendRequest("POST", url: url, body: GraphEventRSVPRequest(sendResponse: true))
         event.responseStatus = response
         return event
     }
 
     public func createCalendarEvent(_ request: CreateCalendarEventRequest) async throws -> CalendarEvent {
-        try requireWritable("Creating calendar events requires Calendars.ReadWrite.")
+        guard configuration.canEditCalendar else { throw ChatServiceError.readOnlyMode("Creating calendar events requires Calendars.ReadWrite.") }
         try verifyAccount(request.accountID)
         let url = try endpoint(["me", "events"])
+        let start = request.start
+        var end = request.end
+        if request.isAllDay, Calendar.current.isDate(start, inSameDayAs: end) {
+            end = Calendar.current.date(byAdding: .day, value: 1, to: start) ?? end
+        }
         let payload = GraphCreateEventRequest(
             subject: request.subject,
-            start: GraphDateTimeDTO(dateTime: Self.formatISO8601(request.start), timeZone: "UTC"),
-            end: GraphDateTimeDTO(dateTime: Self.formatISO8601(request.end), timeZone: "UTC"),
+            start: Self.eventDateTime(start, allDay: request.isAllDay),
+            end: Self.eventDateTime(end, allDay: request.isAllDay),
             isAllDay: request.isAllDay,
             location: request.location.map { GraphLocationDTO(displayName: $0) },
             body: GraphMessageBodyDTO(contentType: "text", content: request.notes),
             attendees: request.attendeeEmails.map {
                 GraphAttendeeInputDTO(emailAddress: GraphEmailAddressDTO(name: $0, address: $0), type: "required")
             },
-            isOnlineMeeting: request.isOnlineMeeting
+            isOnlineMeeting: request.isOnlineMeeting,
+            onlineMeetingProvider: request.isOnlineMeeting ? "teamsForBusiness" : nil
         )
         let data = try await sendRequest("POST", url: url, body: payload)
         return mapEvent(try decode(GraphEventDTO.self, from: data))
@@ -352,7 +544,7 @@ public actor GraphChatService: ChatService {
         sessionGeneration: SessionGeneration,
         eventID: CalendarEventID
     ) async throws {
-        try requireWritable("Deleting calendar events requires Calendars.ReadWrite.")
+        guard configuration.canEditCalendar else { throw ChatServiceError.readOnlyMode("Deleting calendar events requires Calendars.ReadWrite.") }
         try verifyAccount(accountID)
         let url = try endpoint(["me", "events", eventID.rawValue])
         _ = try await sendRequest("DELETE", url: url)
@@ -365,15 +557,27 @@ public actor GraphChatService: ChatService {
         sessionGeneration: SessionGeneration
     ) async throws -> [MailFolder] {
         try verifyAccount(accountID)
+        guard supportsMail else { throw ChatServiceError.unavailable("Mail access is disabled.") }
         let url = try endpoint(["me", "mailFolders"], query: [("$top", "30")])
-        let data = try await sendRequest("GET", url: url)
-        let response = try decode(GraphListResponse<GraphMailFolderDTO>.self, from: data)
-        return response.value.map { dto in
+        let folders = try await listAll(GraphMailFolderDTO.self, url: url)
+        // Exchange localizes folder names. Its well-known URL aliases are language independent.
+        var knownKinds: [String: MailFolderKind] = [:]
+        if !folders.isEmpty, !folders.contains(where: { MailFolderKind.infer(from: $0.displayName ?? "") == .inbox }) {
+            for (name, kind) in [("inbox", MailFolderKind.inbox), ("sentitems", .sent), ("archive", .archive)] {
+                let alias = try endpoint(["me", "mailFolders", name], query: [("$select", "id")])
+                if let data = try? await sendRequest("GET", url: alias),
+                   let folder = try? decode(GraphMailFolderDTO.self, from: data) {
+                    knownKinds[folder.id] = kind
+                }
+                try Task.checkCancellation()
+            }
+        }
+        return folders.map { dto in
             let name = dto.displayName ?? "Folder"
             return MailFolder(
                 id: MailFolderID(dto.id),
                 accountID: profile.id,
-                kind: MailFolderKind.infer(from: name),
+                kind: knownKinds[dto.id] ?? MailFolderKind.infer(from: name),
                 displayName: name,
                 unreadCount: dto.unreadItemCount ?? 0,
                 totalCount: dto.totalItemCount ?? 0
@@ -388,13 +592,14 @@ public actor GraphChatService: ChatService {
         limit: Int
     ) async throws -> [MailMessage] {
         try verifyAccount(accountID)
+        guard supportsMail else { throw ChatServiceError.unavailable("Mail access is disabled.") }
         let capped = max(1, min(limit, 50))
         let url = try endpoint(["me", "mailFolders", folderID.rawValue, "messages"], query: [
             ("$top", String(capped)),
             ("$orderby", "receivedDateTime desc"),
-            ("$select", "id,conversationId,subject,from,toRecipients,ccRecipients,receivedDateTime,bodyPreview,body,isRead,flag,hasAttachments,importance,parentFolderId"),
+            ("$select", "id,conversationId,subject,from,replyTo,toRecipients,ccRecipients,receivedDateTime,bodyPreview,body,isRead,flag,hasAttachments,importance,parentFolderId"),
         ])
-        let data = try await sendRequest("GET", url: url)
+        let data = try await sendRequest("GET", url: url, headers: ["Prefer": "outlook.body-content-type=\"text\""])
         let response = try decode(GraphListResponse<GraphMailMessageDTO>.self, from: data)
         return response.value.map { mapMail($0, fallbackFolderID: folderID) }
     }
@@ -405,7 +610,7 @@ public actor GraphChatService: ChatService {
         messageID: MailMessageID,
         isRead: Bool
     ) async throws -> MailMessage {
-        try requireWritable("Updating mail requires Mail.ReadWrite.")
+        guard configuration.canEditMail else { throw ChatServiceError.readOnlyMode("Updating mail requires Mail.ReadWrite.") }
         try verifyAccount(accountID)
         let url = try endpoint(["me", "messages", messageID.rawValue])
         let data = try await sendRequest("PATCH", url: url, body: GraphMailReadPatch(isRead: isRead))
@@ -418,7 +623,7 @@ public actor GraphChatService: ChatService {
         messageID: MailMessageID,
         isFlagged: Bool
     ) async throws -> MailMessage {
-        try requireWritable("Updating mail requires Mail.ReadWrite.")
+        guard configuration.canEditMail else { throw ChatServiceError.readOnlyMode("Updating mail requires Mail.ReadWrite.") }
         try verifyAccount(accountID)
         let url = try endpoint(["me", "messages", messageID.rawValue])
         let body = GraphMailFlagPatch(flag: GraphMailFlagDTO(flagStatus: isFlagged ? "flagged" : "notFlagged"))
@@ -432,7 +637,7 @@ public actor GraphChatService: ChatService {
         messageID: MailMessageID,
         toFolderID: MailFolderID
     ) async throws -> MailMessage {
-        try requireWritable("Moving mail requires Mail.ReadWrite.")
+        guard configuration.canEditMail else { throw ChatServiceError.readOnlyMode("Moving mail requires Mail.ReadWrite.") }
         try verifyAccount(accountID)
         let url = try endpoint(["me", "messages", messageID.rawValue, "move"])
         let data = try await sendRequest("POST", url: url, body: GraphMailMoveRequest(destinationId: toFolderID.rawValue))
@@ -444,30 +649,29 @@ public actor GraphChatService: ChatService {
         sessionGeneration: SessionGeneration,
         messageID: MailMessageID
     ) async throws {
-        try requireWritable("Deleting mail requires Mail.ReadWrite.")
+        guard configuration.canEditMail else { throw ChatServiceError.readOnlyMode("Deleting mail requires Mail.ReadWrite.") }
         try verifyAccount(accountID)
         let url = try endpoint(["me", "messages", messageID.rawValue])
         _ = try await sendRequest("DELETE", url: url)
     }
 
     public func sendMail(_ command: SendMailCommand) async throws -> MailMessage {
-        try requireWritable("Sending mail requires Mail.Send.")
+        guard configuration.canSendMail else { throw ChatServiceError.readOnlyMode("Sending mail requires Mail.Send.") }
         try verifyAccount(command.accountID)
 
+        let message = GraphOutgoingMailDTO(
+            subject: command.subject,
+            body: GraphMessageBodyDTO(contentType: "text", content: command.body),
+            toRecipients: command.to.map { GraphRecipientDTO(emailAddress: GraphEmailAddressDTO(name: nil, address: $0)) },
+            ccRecipients: command.cc.map { GraphRecipientDTO(emailAddress: GraphEmailAddressDTO(name: nil, address: $0)) }
+        )
         if let replyID = command.replyToMessageID {
             let url = try endpoint(["me", "messages", replyID.rawValue, "reply"])
-            _ = try await sendRequest("POST", url: url, body: GraphMailReplyRequest(comment: command.body))
+            // Keep the edited subject and all recipients shown in the compose sheet, including Reply All.
+            _ = try await sendRequest("POST", url: url, body: GraphMailReplyRequest(message: message))
         } else {
             let url = try endpoint(["me", "sendMail"])
-            let payload = GraphSendMailRequest(
-                message: GraphOutgoingMailDTO(
-                    subject: command.subject,
-                    body: GraphMessageBodyDTO(contentType: "text", content: command.body),
-                    toRecipients: command.to.map { GraphRecipientDTO(emailAddress: GraphEmailAddressDTO(name: nil, address: $0)) },
-                    ccRecipients: command.cc.map { GraphRecipientDTO(emailAddress: GraphEmailAddressDTO(name: nil, address: $0)) }
-                ),
-                saveToSentItems: true
-            )
+            let payload = GraphSendMailRequest(message: message, saveToSentItems: true)
             _ = try await sendRequest("POST", url: url, body: payload)
         }
 
@@ -475,7 +679,7 @@ public actor GraphChatService: ChatService {
             key: MailMessageKey(accountID: profile.id, messageID: MailMessageID("sent-\(UUID().uuidString)")),
             folderID: .sent,
             subject: command.subject,
-            from: MailAddress(name: profile.userDisplayName, address: profile.userDisplayName),
+            from: MailAddress(name: profile.userDisplayName, address: profile.userEmail ?? ""),
             to: command.to.map { MailAddress(name: $0, address: $0) },
             cc: command.cc.map { MailAddress(name: $0, address: $0) },
             receivedAt: Date(),
@@ -494,14 +698,11 @@ public actor GraphChatService: ChatService {
         }
     }
 
-    private func requireWritable(_ message: String) throws {
-        guard configuration.allowSend else {
-            throw ChatServiceError.readOnlyMode(message)
-        }
-    }
-
     private func endpoint(_ path: [String], query: [(String, String)] = []) throws -> URL {
-        let base = path.reduce(configuration.baseURL) { $0.appendingPathComponent($1) }
+        guard path.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
+            throw ChatServiceError.unavailable("Invalid Graph endpoint.")
+        }
+        let base = path.reduce(configuration.baseURL) { $0.appending(component: $1) }
         guard !query.isEmpty else { return base }
         var components = URLComponents(url: base, resolvingAgainstBaseURL: false)
         components?.queryItems = query.map { URLQueryItem(name: $0.0, value: $0.1) }
@@ -518,6 +719,7 @@ public actor GraphChatService: ChatService {
         headers: [String: String] = [:]
     ) async throws -> Data {
         let token = try await tokenProvider.accessToken(for: profile.id)
+        try Task.checkCancellation()
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -579,10 +781,19 @@ public actor GraphChatService: ChatService {
         return text
     }
 
+    private static func eventDateTime(_ date: Date, allDay: Bool) -> GraphDateTimeDTO {
+        // A dateTimeTimeZone carries the zone separately. All-day events use calendar dates at midnight.
+        if allDay {
+            let day = date.formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day())
+            return GraphDateTimeDTO(dateTime: "\(day)T00:00:00", timeZone: "UTC")
+        }
+        return GraphDateTimeDTO(dateTime: String(formatISO8601(date).dropLast()), timeZone: "UTC")
+    }
+
     private func mapEvent(_ dto: GraphEventDTO) -> CalendarEvent {
         let now = Date()
-        let start = Self.parseGraphDateTime(dto.start?.dateTime) ?? now
-        let end = Self.parseGraphDateTime(dto.end?.dateTime) ?? start.addingTimeInterval(1800)
+        let start = Self.parseGraphDateTime(dto.start?.dateTime, allDay: dto.isAllDay == true) ?? now
+        let end = Self.parseGraphDateTime(dto.end?.dateTime, allDay: dto.isAllDay == true) ?? start.addingTimeInterval(1800)
         let joinURLString = dto.onlineMeeting?.joinUrl ?? dto.onlineMeetingUrl
         let joinURL = joinURLString.flatMap(URL.init(string:))
         let attendees = (dto.attendees ?? []).map { a in
@@ -618,11 +829,7 @@ public actor GraphChatService: ChatService {
             name: dto.from?.emailAddress?.name ?? dto.from?.emailAddress?.address ?? "Unknown",
             address: dto.from?.emailAddress?.address ?? ""
         )
-        let toAddrs = (dto.toRecipients ?? []).compactMap { r -> MailAddress? in
-            guard let addr = r.emailAddress?.address else { return nil }
-            return MailAddress(name: r.emailAddress?.name ?? addr, address: addr)
-        }
-        let ccAddrs = (dto.ccRecipients ?? []).compactMap { r -> MailAddress? in
+        func address(_ r: GraphRecipientDTO) -> MailAddress? {
             guard let addr = r.emailAddress?.address else { return nil }
             return MailAddress(name: r.emailAddress?.name ?? addr, address: addr)
         }
@@ -638,8 +845,9 @@ public actor GraphChatService: ChatService {
             conversationID: dto.conversationId,
             subject: trimmed(dto.subject) ?? "(No subject)",
             from: fromAddr,
-            to: toAddrs,
-            cc: ccAddrs,
+            replyTo: dto.replyTo?.compactMap(address),
+            to: (dto.toRecipients ?? []).compactMap(address),
+            cc: (dto.ccRecipients ?? []).compactMap(address),
             receivedAt: Self.parseISO8601(dto.receivedDateTime) ?? Date(),
             bodyPreview: dto.bodyPreview ?? String(bodyText.prefix(120)),
             bodyText: bodyText,
@@ -672,15 +880,59 @@ public actor GraphChatService: ChatService {
         return (try? Date(value, strategy: isoFractional)) ?? (try? Date(value, strategy: isoStandard))
     }
 
-    private static func parseGraphDateTime(_ value: String?) -> Date? {
+    private static func parseGraphDateTime(_ value: String?, allDay: Bool) -> Date? {
         guard let value else { return nil }
+        if allDay, value.dropFirst(10).hasPrefix("T00:00:00") {
+            let style = Date.ISO8601FormatStyle(timeZone: .current).year().month().day()
+            return try? Date(String(value.prefix(10)), strategy: style)
+        }
         if let parsed = parseISO8601(value) { return parsed }
         // Graph calendarView with Prefer: outlook.timezone="UTC" may omit trailing Z.
         return parseISO8601(value.hasSuffix("Z") ? value : "\(value)Z")
     }
 
+    private func listAll<T: Decodable>(
+        _ type: T.Type,
+        url: URL,
+        headers: [String: String] = [:]
+    ) async throws -> [T] {
+        var next: URL? = url
+        var visited = Set<URL>()
+        var values: [T] = []
+        while let page = next, visited.insert(page).inserted {
+            try Task.checkCancellation()
+            let data = try await sendRequest("GET", url: page, headers: headers)
+            let response = try decode(GraphListResponse<T>.self, from: data)
+            values += response.value
+            next = trustedNextLink(response.nextLink, for: url)
+        }
+        return values
+    }
+
+    private func trustedNextLink(_ value: String?, for collection: URL) -> URL? {
+        guard let value, let url = URL(string: value), url != collection, isTrustedGraphURL(url),
+              collectionPath(url) == collectionPath(collection) else { return nil }
+        return url
+    }
+
+    // Graph can canonicalize /me/chats as /chats or /users/{my-id}/chats in continuation links.
+    // Keep opaque chat, team, channel and message identifiers case-sensitive.
+    private func collectionPath(_ url: URL) -> [String] {
+        var path = url.pathComponents
+        let start = configuration.baseURL.pathComponents.count
+        if path.count > start + 2, path[start] == "users", isCurrentUser(path[start + 1]) {
+            path.replaceSubrange(start...(start + 1), with: ["me"])
+        }
+        if path.count > start + 1, path[start] == "me", path[start + 1] == "chats" {
+            path.remove(at: start)
+        }
+        if let last = path.last { path[path.count - 1] = last.lowercased() }
+        return path
+    }
+
     private func isTrustedGraphURL(_ url: URL) -> Bool {
         url.scheme?.lowercased() == "https" &&
+        url.user == nil && url.password == nil && url.port == configuration.baseURL.port &&
         url.host?.lowercased() == configuration.baseURL.host?.lowercased()
     }
 
@@ -748,6 +1000,17 @@ private struct GraphChatViewpointDTO: Decodable {
     let lastMessageReadDateTime: String?
 }
 
+private struct GraphTeamDTO: Decodable {
+    let id: String
+    let displayName: String?
+}
+
+private struct GraphChannelDTO: Decodable {
+    let id: String
+    let displayName: String?
+    let createdDateTime: String?
+}
+
 private struct GraphChatMessageDTO: Decodable {
     let id: String
     let messageType: String?
@@ -755,6 +1018,33 @@ private struct GraphChatMessageDTO: Decodable {
     let createdDateTime: String?
     let from: GraphFromDTO?
     let body: GraphMessageBodyDTO?
+    let reactions: [GraphReactionDTO]?
+    let replies: [GraphChatMessageDTO]?
+    let repliesNextLink: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, messageType, replyToId, createdDateTime, from, body, reactions, replies
+        case repliesNextLink = "replies@odata.nextLink"
+    }
+}
+
+private struct GraphReactionDTO: Decodable {
+    let reactionType: String?
+    let user: GraphFromDTO?
+
+    var emoji: String? {
+        guard let reactionType else { return nil }
+        // Older messages use named reactions. Graph's write APIs accept Unicode.
+        switch reactionType {
+        case "like": return "👍"
+        case "angry": return "😠"
+        case "sad": return "😢"
+        case "laugh": return "😂"
+        case "heart", "❤": return "❤️"
+        case "surprised": return "😮"
+        default: return reactionType.count == 1 ? reactionType : nil
+        }
+    }
 }
 
 private struct GraphFromDTO: Decodable { let user: GraphUserDTO? }
@@ -798,6 +1088,7 @@ private struct GraphCreateEventRequest: Encodable {
     let body: GraphMessageBodyDTO
     let attendees: [GraphAttendeeInputDTO]
     let isOnlineMeeting: Bool
+    let onlineMeetingProvider: String?
 }
 
 // Mail DTOs
@@ -816,6 +1107,7 @@ private struct GraphMailMessageDTO: Decodable {
     let parentFolderId: String?
     let subject: String?
     let from: GraphRecipientDTO?
+    let replyTo: [GraphRecipientDTO]?
     let toRecipients: [GraphRecipientDTO]?
     let ccRecipients: [GraphRecipientDTO]?
     let receivedDateTime: String?
@@ -830,7 +1122,7 @@ private struct GraphMailMessageDTO: Decodable {
 private struct GraphMailReadPatch: Encodable { let isRead: Bool }
 private struct GraphMailFlagPatch: Encodable { let flag: GraphMailFlagDTO }
 private struct GraphMailMoveRequest: Encodable { let destinationId: String }
-private struct GraphMailReplyRequest: Encodable { let comment: String }
+private struct GraphMailReplyRequest: Encodable { let message: GraphOutgoingMailDTO }
 
 private struct GraphOutgoingMailDTO: Encodable {
     let subject: String
