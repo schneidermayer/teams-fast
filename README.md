@@ -31,16 +31,18 @@ swift run teams-fast --demo
 
 ## Performance
 
-Measured side-by-side on an Apple M3 Max (macOS 27.2.1), full app process tree at idle (`footprint` physical memory, `ps` CPU median over 8 s, launch-to-first-window via `CGWindowListCopyWindowInfo`, and `du -sk` on app bundles):
+Measured side-by-side on an Apple M3 Max (macOS 27.2.1), full app process tree at idle and during a 10 s UI reflow stress test (120 continuous window resize steps via `./scripts/stress-benchmark.py`):
 
 | Metric | teams-fast | Microsoft Teams 26304.1206 | Difference |
 | --- | --- | --- | --- |
 | Memory footprint (idle) | **71.0 MiB** (1 process) | 2,294.4 MiB (14 processes) | **96.9% less** |
-| CPU / GPU (idle) | **0.0% CPU · 0 ms GPU** | 1.25% CPU · 0 ms GPU | Zero idle CPU |
+| Memory peak (10 s stress) | **311.0 MiB** | 2,387.0 MiB | **87.0% less** |
+| CPU (idle / 10 s stress) | **0.0% / 35.8%** (peak 44.3%) | 1.25% / 88.0% (peak 225.4%) | **2.5× less stress CPU** |
+| Direct Metal GPU (10 s stress) | **0 ms** | 603.6 ms | **0 ms direct GPU** |
 | Startup (launch → window) | **565 ms** | 1,823 ms | **3.2× faster** |
 | Disk space (app bundle) | **9.2 MiB** | 658.0 MiB | **98.6% less** |
 
-![teams-fast vs Microsoft Teams footprint, startup, and disk usage](docs/assets/performance.svg)
+![teams-fast vs Microsoft Teams idle and stress footprint, startup, and disk usage](docs/assets/performance.svg)
 
 Offline benchmark (`swift run -c release teams-fast --benchmark --idle-seconds 10`, 24 chats and 2,880 messages per account): 1 vs 2 accounts use **61.6 vs 66.9 MiB**, launch to offscreen layout in **260 vs 259 ms**, switch chats in **31.5 / 40.6 ms** (median / p95), and search locally in **0.76 ms**.
 
