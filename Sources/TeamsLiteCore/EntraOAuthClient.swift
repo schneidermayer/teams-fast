@@ -53,14 +53,23 @@ public struct EntraOAuthConfiguration: Equatable, Sendable {
     public let graphBaseURL: URL
 
     public static let defaultTenantID = "organizations"
-    public static let defaultRedirectURI = URL(string: "teamslite://auth/callback")!
+    // Public desktop application identity shipped in Microsoft Teams for macOS.
+    // This is not a credential and must never be accompanied by a client secret.
+    public static let microsoftTeamsClientID = "1fec8e78-bce4-4aaf-ab1b-5451cc387264"
+    public static let microsoftTeamsRedirectURI = URL(string: "https://login.microsoftonline.com/common/oauth2/nativeclient")!
+    public static let teamsLiteRedirectURI = URL(string: "teamslite://auth/callback")!
+    public static let defaultRedirectURI = microsoftTeamsRedirectURI
     public static let defaultGraphBaseURL = URL(string: "https://graph.microsoft.com/v1.0")!
+    public static let microsoftTeamsScopes = [
+        "offline_access",
+        "https://graph.microsoft.com/.default",
+    ]
 
     public init(
-        clientID: String,
+        clientID: String = EntraOAuthConfiguration.microsoftTeamsClientID,
         tenantID: String = EntraOAuthConfiguration.defaultTenantID,
         redirectURI: URL = EntraOAuthConfiguration.defaultRedirectURI,
-        scopes: [String] = EntraOAuthConfiguration.scopes(allowSend: false),
+        scopes: [String] = EntraOAuthConfiguration.microsoftTeamsScopes,
         authorityHost: String = "login.microsoftonline.com",
         graphBaseURL: URL = EntraOAuthConfiguration.defaultGraphBaseURL
     ) {
@@ -73,12 +82,19 @@ public struct EntraOAuthConfiguration: Equatable, Sendable {
         self.graphBaseURL = graphBaseURL
     }
 
-    public func graphConfiguration(for profile: AccountProfile, allowSend: Bool) -> GraphClientConfiguration {
+    public func graphConfiguration(
+        for profile: AccountProfile,
+        allowSend: Bool,
+        includeCalendar: Bool? = nil,
+        includeMail: Bool? = nil
+    ) -> GraphClientConfiguration {
         GraphClientConfiguration(
             clientID: clientID,
             tenantID: profile.tenantID.rawValue,
             scopes: scopes,
             allowSend: allowSend,
+            includeCalendar: includeCalendar,
+            includeMail: includeMail,
             baseURL: graphBaseURL
         )
     }
@@ -234,7 +250,9 @@ public struct EntraOAuthClient: Sendable {
             URLQueryItem(name: "state", value: pkce.state),
             URLQueryItem(name: "code_challenge", value: pkce.challenge),
             URLQueryItem(name: "code_challenge_method", value: pkce.method),
+            URLQueryItem(name: "haschrome", value: "1"),
         ]
+        queryItems.append(contentsOf: Self.msalQueryItems())
         if let hint = loginHint?.trimmingCharacters(in: .whitespacesAndNewlines), !hint.isEmpty {
             queryItems.append(URLQueryItem(name: "login_hint", value: hint))
         } else {
@@ -336,20 +354,29 @@ public struct EntraOAuthClient: Sendable {
         let user = try await fetchVerifiedUserProfile(accessToken: accessToken, graphBaseURL: configuration.graphBaseURL)
 
         // A guest's home domain can differ from the organization selected at sign-in.
-        let organizations: GraphListResponse<GraphOrganization>? = try? await fetchProfileData(
-            from: configuration.graphBaseURL.appendingPathComponent("organization"),
-            fields: "id,displayName",
-            accessToken: accessToken,
-            timeout: 5
-        )
-        try Task.checkCancellation()
+        // The access token's tenant claim is authoritative and avoids an extra
+        // /organization request during sign-in (Graph tokens always carry `tid`).
+        let tokenTenantID = Self.tenantID(fromAccessToken: accessToken)
+        let organizations: GraphListResponse<GraphOrganization>?
+        if tokenTenantID == nil {
+            organizations = try? await fetchProfileData(
+                from: configuration.graphBaseURL.appendingPathComponent("organization"),
+                fields: "id,displayName",
+                accessToken: accessToken,
+                timeout: 5
+            )
+            try Task.checkCancellation()
+        } else {
+            organizations = nil
+        }
         let organization = organizations?.value.count == 1 ? organizations?.value.first : nil
+        let resolvedOrganizationID = tokenTenantID.flatMap(UUID.init(uuidString:)) ?? organization?.id
         if let requestedID = UUID(uuidString: configuration.tenantID),
-           let organization, requestedID != organization.id {
+           let resolvedOrganizationID, requestedID != resolvedOrganizationID {
             throw EntraOAuthError.invalidConfiguration("Microsoft returned a different organization than the requested tenant.")
         }
 
-        let tenantID = organization?.id.uuidString.lowercased() ?? configuration.tenantID
+        let tenantID = resolvedOrganizationID?.uuidString.lowercased() ?? configuration.tenantID
         let organizationName = organization?.displayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let label = workspaceLabel.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = user.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -399,6 +426,22 @@ public struct EntraOAuthClient: Sendable {
         )
     }
 
+    static func tenantID(fromAccessToken accessToken: String) -> String? {
+        struct Claims: Decodable { let tid: String? }
+        let segments = accessToken.split(separator: ".", omittingEmptySubsequences: false)
+        guard segments.count == 3 else { return nil }
+        var payload = String(segments[1])
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        payload += String(repeating: "=", count: (4 - payload.count % 4) % 4)
+        guard let data = Data(base64Encoded: payload),
+              let claims = try? JSONDecoder().decode(Claims.self, from: data),
+              let tid = claims.tid,
+              UUID(uuidString: tid) != nil
+        else { return nil }
+        return tid.lowercased()
+    }
+
     // MARK: - Private
 
     private func fetchProfileData<T: Decodable>(
@@ -430,6 +473,14 @@ public struct EntraOAuthClient: Sendable {
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(UUID().uuidString.lowercased(), forHTTPHeaderField: "client-request-id")
+        request.setValue("true", forHTTPHeaderField: "return-client-request-id")
+        request.setValue(Self.msalSKU, forHTTPHeaderField: "x-client-SKU")
+        request.setValue(Self.msalVersion, forHTTPHeaderField: "x-client-VER")
+        request.setValue(ProcessInfo.processInfo.operatingSystemVersionString, forHTTPHeaderField: "x-client-OS")
+        request.setValue(Self.msalCPU, forHTTPHeaderField: "x-client-CPU")
+        request.setValue(Self.oneAuthVersion, forHTTPHeaderField: "X-OneAuth-Version")
+        request.setValue("OneAuth/\(Self.oneAuthVersion) (macOS)", forHTTPHeaderField: "User-Agent")
         request.httpBody = Data(Self.formURLEncode(parameters).utf8)
 
         let (data, response) = try await transport.send(request)
@@ -443,6 +494,29 @@ public struct EntraOAuthClient: Sendable {
         } catch {
             throw EntraOAuthError.tokenExchangeFailed(response.statusCode, "Invalid token response payload.")
         }
+    }
+
+    // Observed in Microsoft Teams 26304.1206.5384.1209 / OneAuth 11.2.3.
+    private static let msalSKU = "MSAL.xplat.macOS"
+    private static let msalVersion = "0.20.6"
+    private static let oneAuthVersion = "11.2.3"
+    private static let msalCPU: String = {
+        #if arch(arm64)
+        "arm64"
+        #else
+        "x64"
+        #endif
+    }()
+
+    private static func msalQueryItems() -> [URLQueryItem] {
+        [
+            URLQueryItem(name: "client-request-id", value: UUID().uuidString.lowercased()),
+            URLQueryItem(name: "return-client-request-id", value: "true"),
+            URLQueryItem(name: "x-client-SKU", value: msalSKU),
+            URLQueryItem(name: "x-client-VER", value: msalVersion),
+            URLQueryItem(name: "x-client-OS", value: ProcessInfo.processInfo.operatingSystemVersionString),
+            URLQueryItem(name: "x-client-CPU", value: msalCPU),
+        ]
     }
 
     private static func formURLEncode(_ parameters: [(String, String)]) -> String {

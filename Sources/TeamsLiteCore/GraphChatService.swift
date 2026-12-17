@@ -5,6 +5,8 @@ public struct GraphClientConfiguration: Equatable, Sendable, Codable {
     public let tenantID: String
     public let scopes: [String]
     public let allowSend: Bool
+    public let includeCalendar: Bool
+    public let includeMail: Bool
     public let baseURL: URL
 
     public init(
@@ -12,13 +14,41 @@ public struct GraphClientConfiguration: Equatable, Sendable, Codable {
         tenantID: String,
         scopes: [String] = ["Chat.Read"],
         allowSend: Bool = false,
+        includeCalendar: Bool? = nil,
+        includeMail: Bool? = nil,
         baseURL: URL = URL(string: "https://graph.microsoft.com/v1.0")!
     ) {
         self.clientID = clientID
         self.tenantID = tenantID
         self.scopes = scopes
         self.allowSend = allowSend
+        self.includeCalendar = includeCalendar ?? scopes.contains {
+            let scope = $0.lowercased()
+            return scope.hasSuffix("/.default") || scope.hasPrefix("calendars.")
+        }
+        self.includeMail = includeMail ?? scopes.contains {
+            let scope = $0.lowercased()
+            return scope.hasSuffix("/.default") || scope.hasPrefix("mail.")
+        }
         self.baseURL = baseURL
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case clientID, tenantID, scopes, allowSend, includeCalendar, includeMail, baseURL
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let scopes = try container.decode([String].self, forKey: .scopes)
+        self.init(
+            clientID: try container.decode(String.self, forKey: .clientID),
+            tenantID: try container.decode(String.self, forKey: .tenantID),
+            scopes: scopes,
+            allowSend: try container.decodeIfPresent(Bool.self, forKey: .allowSend) ?? false,
+            includeCalendar: try container.decodeIfPresent(Bool.self, forKey: .includeCalendar),
+            includeMail: try container.decodeIfPresent(Bool.self, forKey: .includeMail),
+            baseURL: try container.decode(URL.self, forKey: .baseURL)
+        )
     }
 }
 
@@ -78,12 +108,8 @@ public actor GraphChatService: ChatService {
     public let configuration: GraphClientConfiguration
 
     public nonisolated var isReadOnly: Bool { !configuration.allowSend }
-    public nonisolated var supportsCalendar: Bool {
-        configuration.scopes.contains { $0.lowercased().hasPrefix("calendars.") }
-    }
-    public nonisolated var supportsMail: Bool {
-        configuration.scopes.contains { $0.lowercased().hasPrefix("mail.") }
-    }
+    public nonisolated var supportsCalendar: Bool { configuration.includeCalendar }
+    public nonisolated var supportsMail: Bool { configuration.includeMail }
 
     private let tokenProvider: any GraphTokenProvider
     private let transport: any HTTPTransport

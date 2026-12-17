@@ -12,9 +12,6 @@ struct ConnectWorkAccountSheet: View {
     let coordinator: AppCoordinator
     @Environment(\.dismiss) private var dismiss
 
-    @AppStorage("defaultEntraClientID") private var savedClientID =
-        Bundle.main.object(forInfoDictionaryKey: "TeamsLiteEntraClientID") as? String ?? ""
-
     @State private var authMode: AuthMode = .pkce
     @State private var showSettings = false
     @State private var displayName = ""
@@ -37,10 +34,11 @@ struct ConnectWorkAccountSheet: View {
                     .frame(width: 44, height: 44)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Connect a work account")
+                    Text("Sign in to Microsoft Teams")
                         .font(.title2.weight(.semibold))
-                    Text("Read your work or school chats in teams-lite.")
+                    Text("Use your work account. Sign in separately for each organization, such as SBB and Zühlke.")
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
@@ -53,6 +51,7 @@ struct ConnectWorkAccountSheet: View {
                         Text("Leave this blank to choose an account with Microsoft.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        TextField("Workspace name (e.g. SBB or Zühlke)", text: $displayName)
                     }
                 } else {
                     TextField("Workspace label", text: $displayName)
@@ -99,7 +98,7 @@ struct ConnectWorkAccountSheet: View {
                 .keyboardShortcut(.cancelAction)
                 .disabled(isAuthenticating)
 
-                Button(authMode == .pkce ? "Sign in with Microsoft" : "Connect") {
+                Button(authMode == .pkce ? "Sign in with Microsoft Teams" : "Connect") {
                     Task { await connect() }
                 }
                 .buttonStyle(.borderedProminent)
@@ -111,8 +110,9 @@ struct ConnectWorkAccountSheet: View {
         .frame(width: 490)
         .interactiveDismissDisabled(isAuthenticating)
         .onAppear {
-            clientID = savedClientID
-            showSettings = !hasClientID
+            clientID = Bundle.main.object(forInfoDictionaryKey: "TeamsLiteEntraClientID") as? String
+                ?? EntraOAuthConfiguration.microsoftTeamsClientID
+            showSettings = false
         }
     }
 
@@ -128,13 +128,6 @@ struct ConnectWorkAccountSheet: View {
                     }
                     .labelsHidden()
                     .fixedSize()
-                }
-                if authMode == .pkce {
-                    GridRow {
-                        Text("Workspace")
-                        TextField("Workspace label", text: $displayName, prompt: Text("Use my Microsoft name"))
-                            .labelsHidden()
-                    }
                 }
                 GridRow {
                     Text("Tenant")
@@ -152,11 +145,21 @@ struct ConnectWorkAccountSheet: View {
                     .font(.caption)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text("Redirect URI  \(EntraOAuthConfiguration.defaultRedirectURI.absoluteString)")
+            Text("Redirect URI  \(selectedRedirectURI.absoluteString)")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
         }
+    }
+
+    private var usesMicrosoftTeamsClient: Bool {
+        clientID.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(EntraOAuthConfiguration.microsoftTeamsClientID) == .orderedSame
+    }
+
+    private var selectedRedirectURI: URL {
+        usesMicrosoftTeamsClient
+            ? EntraOAuthConfiguration.microsoftTeamsRedirectURI
+            : EntraOAuthConfiguration.teamsLiteRedirectURI
     }
 
     private var hasClientID: Bool {
@@ -181,11 +184,14 @@ struct ConnectWorkAccountSheet: View {
         let config = EntraOAuthConfiguration(
             clientID: clientID,
             tenantID: tenantID,
-            scopes: EntraOAuthConfiguration.scopes(
-                allowSend: allowSend,
-                includeCalendar: includeCalendar,
-                includeMail: includeMail
-            )
+            redirectURI: selectedRedirectURI,
+            scopes: usesMicrosoftTeamsClient
+                ? EntraOAuthConfiguration.microsoftTeamsScopes
+                : EntraOAuthConfiguration.scopes(
+                    allowSend: allowSend,
+                    includeCalendar: includeCalendar,
+                    includeMail: includeMail
+                )
         )
         let palette: [AccountBadgeTone] = [.cobalt, .amber, .plum, .pine]
         let used = Set(coordinator.orderedWorkspaces.map(\.profile.badgeTone))
@@ -199,11 +205,15 @@ struct ConnectWorkAccountSheet: View {
             case .pkce:
                 let pkce = try PKCEChallenge.generate()
                 let url = try oauth.authorizationURL(configuration: config, pkce: pkce, loginHint: loginHint)
-                let presenter = WebAuthSessionPresenter()
-                let callback = try await presenter.authenticate(
-                    url: url,
-                    callbackScheme: config.redirectURI.scheme ?? "teamslite"
-                )
+                let callback: URL
+                if config.redirectURI.scheme?.lowercased() == "https" {
+                    callback = try await NativeClientAuthPresenter(redirectURL: config.redirectURI).authenticate(url: url)
+                } else {
+                    callback = try await WebAuthSessionPresenter().authenticate(
+                        url: url,
+                        callbackScheme: config.redirectURI.scheme ?? "teamslite"
+                    )
+                }
                 let code = try oauth.parseCallbackURL(callback, expectedState: pkce.state, redirectURI: config.redirectURI)
                 let token = try await oauth.exchangeCode(code, pkce: pkce, configuration: config)
                 profile = try await oauth.fetchAccountProfile(
@@ -242,11 +252,15 @@ struct ConnectWorkAccountSheet: View {
 
             let workspace = try coordinator.connectGraphAccount(
                 profile: profile,
-                configuration: config.graphConfiguration(for: profile, allowSend: allowSend),
+                configuration: config.graphConfiguration(
+                    for: profile,
+                    allowSend: allowSend,
+                    includeCalendar: includeCalendar,
+                    includeMail: includeMail
+                ),
                 credentials: credentials,
                 oauthClient: oauth
             )
-            if authMode == .pkce { savedClientID = config.clientID }
             Task { await workspace.loadInitial() }
             dismiss()
         } catch {

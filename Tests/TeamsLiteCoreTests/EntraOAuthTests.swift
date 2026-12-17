@@ -20,11 +20,102 @@ struct EntraOAuthTests {
         #expect(!generated.state.isEmpty)
     }
 
+    @Test("Microsoft Teams desktop identity uses native sign-in and the token tenant without organization lookup")
+    func microsoftTeamsDesktopIdentity() async throws {
+        let tenantID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        let payload = Data(#"{"tid":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}"#.utf8)
+            .base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        let accessToken = "e30.\(payload).signature"
+        #expect(EntraOAuthClient.tenantID(fromAccessToken: accessToken) == tenantID)
+        #expect(EntraOAuthClient.tenantID(fromAccessToken: "not-a-jwt") == nil)
+
+        let config = EntraOAuthConfiguration()
+        #expect(config.clientID == "1fec8e78-bce4-4aaf-ab1b-5451cc387264")
+        #expect(config.redirectURI.absoluteString == "https://login.microsoftonline.com/common/oauth2/nativeclient")
+        #expect(config.scopes == ["offline_access", "https://graph.microsoft.com/.default"])
+
+        let transport = MockHTTPTransport { request in
+            let url = try #require(request.url)
+            if url.path == "/organizations/oauth2/v2.0/token" {
+                #expect(request.value(forHTTPHeaderField: "x-client-SKU") == "MSAL.xplat.macOS")
+                #expect(request.value(forHTTPHeaderField: "x-client-VER") == "0.20.6")
+                #expect(request.value(forHTTPHeaderField: "X-OneAuth-Version") == "11.2.3")
+                #expect(request.value(forHTTPHeaderField: "User-Agent") == "OneAuth/11.2.3 (macOS)")
+                #expect(request.value(forHTTPHeaderField: "return-client-request-id") == "true")
+                #expect(request.value(forHTTPHeaderField: "client-request-id")?.isEmpty == false)
+                let body = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+                #expect(body.contains("scope=offline_access%20https://graph.microsoft.com/.default"))
+                #expect(!body.contains("client_secret"))
+                return (Data(#"{"access_token":"\#(accessToken)","refresh_token":"renew","expires_in":3600}"#.utf8),
+                        HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            #expect(url.path == "/v1.0/me")
+            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer \(accessToken)")
+            return (Data(#"{"id":"user-teams","displayName":"Teams User"}"#.utf8),
+                    HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        let client = EntraOAuthClient(transport: transport)
+        let pkce = PKCEChallenge(verifier: "verifier", challenge: "challenge", state: "state")
+        let authorizationURL = try client.authorizationURL(configuration: config, pkce: pkce)
+        let query = URLComponents(url: authorizationURL, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        #expect(query.contains(URLQueryItem(name: "redirect_uri", value: config.redirectURI.absoluteString)))
+        #expect(query.contains(URLQueryItem(name: "haschrome", value: "1")))
+        #expect(query.contains(URLQueryItem(name: "x-client-SKU", value: "MSAL.xplat.macOS")))
+        #expect(query.contains(URLQueryItem(name: "scope", value: "offline_access https://graph.microsoft.com/.default")))
+
+        let callback = URL(string: "\(config.redirectURI.absoluteString)?code=teams-code&state=state")!
+        #expect(try client.parseCallbackURL(callback, expectedState: "state", redirectURI: config.redirectURI) == "teams-code")
+        let token = try await client.exchangeCode("teams-code", pkce: pkce, configuration: config)
+        let profile = try await client.fetchAccountProfile(
+            accountID: .generate(), accessToken: token.accessToken, configuration: config,
+            workspaceLabel: "SBB", badgeTone: .cobalt
+        )
+        #expect(profile.displayName == "SBB")
+        #expect(profile.tenantID == TenantID(tenantID))
+        #expect(transport.recordedRequests().map { $0.url?.path } == [
+            "/organizations/oauth2/v2.0/token", "/v1.0/me",
+        ])
+
+        let service = GraphChatService(
+            profile: profile,
+            configuration: config.graphConfiguration(for: profile, allowSend: false),
+            tokenProvider: CredentialStoreTokenProvider(store: InMemoryCredentialStore()),
+            transport: transport
+        )
+        #expect(service.supportsCalendar)
+        #expect(service.supportsMail)
+
+        let disabledConfiguration = config.graphConfiguration(
+            for: profile, allowSend: false, includeCalendar: false, includeMail: false
+        )
+        let disabledService = GraphChatService(
+            profile: profile,
+            configuration: disabledConfiguration,
+            tokenProvider: CredentialStoreTokenProvider(store: InMemoryCredentialStore()),
+            transport: transport
+        )
+        #expect(!disabledService.supportsCalendar)
+        #expect(!disabledService.supportsMail)
+        let persisted = try JSONEncoder().encode(disabledConfiguration)
+        let restored = try JSONDecoder().decode(GraphClientConfiguration.self, from: persisted)
+        #expect(!restored.includeCalendar)
+        #expect(!restored.includeMail)
+
+        let legacyRecord = Data(#"{"clientID":"legacy","tenantID":"tenant","scopes":["Calendars.Read"],"allowSend":false,"baseURL":"https://graph.microsoft.com/v1.0"}"#.utf8)
+        let legacy = try JSONDecoder().decode(GraphClientConfiguration.self, from: legacyRecord)
+        #expect(legacy.includeCalendar)
+        #expect(!legacy.includeMail)
+    }
+
     @Test("Authorization URL and callback validation enforce state and surface Entra errors")
     func authorizeURLAndCallbackParsing() throws {
         let client = EntraOAuthClient()
         let config = EntraOAuthConfiguration(
             clientID: "11111111-2222-3333-4444-555555555555",
+            redirectURI: EntraOAuthConfiguration.teamsLiteRedirectURI,
             scopes: EntraOAuthConfiguration.scopes(allowSend: false)
         )
         let pkce = PKCEChallenge(verifier: "verifier-123", challenge: "challenge-abc", state: "state-xyz")
@@ -56,7 +147,7 @@ struct EntraOAuthTests {
         #expect(hintedComponents.queryItems?.first(where: { $0.name == "prompt" }) == nil)
 
         let okCallback = URL(string: "teamslite://auth/callback?code=auth-code-99&state=state-xyz")!
-        #expect(try client.parseCallbackURL(okCallback, expectedState: "state-xyz") == "auth-code-99")
+        #expect(try client.parseCallbackURL(okCallback, expectedState: "state-xyz", redirectURI: config.redirectURI) == "auth-code-99")
 
         for invalid in [
             "teamslite://other/callback?code=abc&state=state-xyz",
@@ -65,21 +156,21 @@ struct EntraOAuthTests {
             "teamslite://auth/callback?code=abc&state=wrong&state=state-xyz",
         ] {
             #expect(throws: EntraOAuthError.invalidCallback) {
-                _ = try client.parseCallbackURL(URL(string: invalid)!, expectedState: "state-xyz")
+                _ = try client.parseCallbackURL(URL(string: invalid)!, expectedState: "state-xyz", redirectURI: config.redirectURI)
             }
         }
 
         let badState = URL(string: "teamslite://auth/callback?code=auth-code-99&state=tampered")!
         #expect(throws: EntraOAuthError.stateMismatch) {
-            _ = try client.parseCallbackURL(badState, expectedState: "state-xyz")
+            _ = try client.parseCallbackURL(badState, expectedState: "state-xyz", redirectURI: config.redirectURI)
         }
         #expect(throws: EntraOAuthError.stateMismatch) {
-            _ = try client.parseCallbackURL(URL(string: "teamslite://auth/callback?code=abc")!, expectedState: "state-xyz")
+            _ = try client.parseCallbackURL(URL(string: "teamslite://auth/callback?code=abc")!, expectedState: "state-xyz", redirectURI: config.redirectURI)
         }
 
         let denied = URL(string: "teamslite://auth/callback?error=access_denied&error_description=User%20cancelled")!
         #expect(throws: EntraOAuthError.authorizationDenied(code: "access_denied", description: "User cancelled")) {
-            _ = try client.parseCallbackURL(denied, expectedState: "state-xyz")
+            _ = try client.parseCallbackURL(denied, expectedState: "state-xyz", redirectURI: config.redirectURI)
         }
 
         let readAll = EntraOAuthConfiguration.scopes(allowSend: false, includeCalendar: true, includeMail: true)
@@ -117,7 +208,12 @@ struct EntraOAuthTests {
         let clientID = isGuest ? "22222222-2222-3333-4444-555555555555" : "11111111-2222-3333-4444-555555555555"
         let organizationID = isGuest ? "bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee" : "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
         let authority = isGuest ? tenant : "organizations"
-        let config = EntraOAuthConfiguration(clientID: " \(clientID) ", tenantID: tenant)
+        let config = EntraOAuthConfiguration(
+            clientID: " \(clientID) ",
+            tenantID: tenant,
+            redirectURI: EntraOAuthConfiguration.teamsLiteRedirectURI,
+            scopes: EntraOAuthConfiguration.scopes(allowSend: false)
+        )
         let transport = MockHTTPTransport { request in
             let url = try #require(request.url)
             let json: String
