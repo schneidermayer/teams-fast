@@ -1,10 +1,18 @@
-# teams-lite
+# <img src="docs/assets/icon.png" width="52" align="center" alt=""> teams-lite
 
-Native macOS client for Teams chat, channels, calendar and mail. Audio and video calls open in Microsoft Teams. Requires macOS 14+ and Swift 6+. No package dependencies.
+Native macOS client for Teams chat, channels, calendar and mail. Audio and video calls open in Microsoft Teams.
 
-![Offline demo](docs/assets/demo-window.png)
+[Download teams-lite 0.2 for macOS](https://github.com/schneidermayer/teams-lite/releases/download/v0.2/teams-lite-0.2-macOS.zip) · Apple silicon and Intel · macOS 14 or later
 
-## Run
+![Cedar channel with an unread message from Harbor](docs/assets/demo-window.png)
+
+| Direct messages | Calendar | Mail |
+| --- | --- | --- |
+| [![Direct messages](docs/assets/direct.png)](docs/assets/direct.png) | [![Calendar](docs/assets/calendar.png)](docs/assets/calendar.png) | [![Mail](docs/assets/mail.png)](docs/assets/mail.png) |
+
+## Build from source
+
+Requires Swift 6 or later. No package dependencies.
 
 ```sh
 swift test
