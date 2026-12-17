@@ -28,6 +28,7 @@ public struct CachedWorkspaceSnapshot: Equatable, Sendable, Codable {
     public let savedAt: Date
     public let conversations: [Conversation]
     public let messagesByChat: [ChatID: [ChatMessage]]
+    public let favoriteChatIDs: Set<ChatID>
     public let draftsByChat: [ChatID: DraftState]
     public let calendarEvents: [CalendarEvent]
     public let mailFolders: [MailFolder]
@@ -41,6 +42,7 @@ public struct CachedWorkspaceSnapshot: Equatable, Sendable, Codable {
         conversations: [Conversation],
         messagesByChat: [ChatID: [ChatMessage]],
         draftsByChat: [ChatID: DraftState],
+        favoriteChatIDs: Set<ChatID> = [],
         calendarEvents: [CalendarEvent] = [],
         mailFolders: [MailFolder] = [],
         mailByFolder: [MailFolderID: [MailMessage]] = [:]
@@ -51,6 +53,7 @@ public struct CachedWorkspaceSnapshot: Equatable, Sendable, Codable {
         self.savedAt = savedAt
         self.conversations = conversations
         self.messagesByChat = messagesByChat
+        self.favoriteChatIDs = favoriteChatIDs
         self.draftsByChat = draftsByChat
         self.calendarEvents = calendarEvents
         self.mailFolders = mailFolders
@@ -65,6 +68,7 @@ public struct CachedWorkspaceSnapshot: Equatable, Sendable, Codable {
         savedAt = try c.decode(Date.self, forKey: .savedAt)
         conversations = try c.decode([Conversation].self, forKey: .conversations)
         messagesByChat = try c.decode([ChatID: [ChatMessage]].self, forKey: .messagesByChat)
+        favoriteChatIDs = try c.decodeIfPresent(Set<ChatID>.self, forKey: .favoriteChatIDs) ?? []
         draftsByChat = try c.decode([ChatID: DraftState].self, forKey: .draftsByChat)
         calendarEvents = try c.decodeIfPresent([CalendarEvent].self, forKey: .calendarEvents) ?? []
         mailFolders = try c.decodeIfPresent([MailFolder].self, forKey: .mailFolders) ?? []
@@ -182,6 +186,7 @@ public final class FileAccountCacheStore: AccountCacheStore, Sendable {
             conversations: scopedConversations,
             messagesByChat: prunedMessages,
             draftsByChat: snapshot.draftsByChat,
+            favoriteChatIDs: snapshot.favoriteChatIDs,
             calendarEvents: scopedEvents,
             mailFolders: scopedFolders,
             mailByFolder: scopedMail

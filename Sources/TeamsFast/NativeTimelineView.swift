@@ -22,12 +22,12 @@ struct NativeTimelineView: NSViewRepresentable {
         let scroll = TimelineScrollView()
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
-        scroll.backgroundColor = TeamsPalette.cardNS
+        scroll.backgroundColor = TeamsPalette.canvasNS
         scroll.contentView.postsBoundsChangedNotifications = true
 
         let table = NSTableView()
         table.headerView = nil
-        table.backgroundColor = TeamsPalette.cardNS
+        table.backgroundColor = TeamsPalette.canvasNS
         table.intercellSpacing = .zero
         table.selectionHighlightStyle = .none
         table.style = .plain
@@ -367,7 +367,6 @@ private struct MessageLayout {
 @MainActor
 private final class MessageCell: NSTableCellView {
     static let reuseID = NSUserInterfaceItemIdentifier("Message")
-    private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
 
     private let header = NSTextField(labelWithString: "")
     private let body = NSTextField(wrappingLabelWithString: "")
@@ -486,12 +485,8 @@ private final class MessageCell: NSTableCellView {
                 text.addAttribute(.backgroundColor, value: NSColor.systemOrange.withAlphaComponent(0.2), range: range)
             }
         }
-        if string.localizedCaseInsensitiveContains("http") {
-            Self.detector?.enumerateMatches(in: string, range: NSRange(location: 0, length: text.length)) { match, _, _ in
-                guard let match, let url = match.url, url.scheme == "https" || url.scheme == "http",
-                      !MeetingHandoff.isPermittedMeetingURL(url) else { return }
-                text.addAttribute(.link, value: url, range: match.range)
-            }
+        for link in SharedContent.links(in: string) where !MeetingHandoff.isPermittedMeetingURL(link.url) {
+            text.addAttribute(.link, value: link.url, range: link.range)
         }
         return text
     }
@@ -499,7 +494,10 @@ private final class MessageCell: NSTableCellView {
     override func draw(_ dirtyRect: NSRect) {
         guard let layout = layoutInfo, let row, let timeline else { return }
         if layout.startsDay {
-            let date = row.message.timestamp.formatted(date: .complete, time: .omitted) as NSString
+            let timestamp = row.message.timestamp
+            let calendar = Calendar.current
+            let date = (calendar.isDateInToday(timestamp) ? "Today" : calendar.isDateInYesterday(timestamp)
+                        ? "Yesterday" : timestamp.formatted(date: .long, time: .omitted)) as NSString
             let style: [NSAttributedString.Key: Any] = [
                 .font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: NSColor.secondaryLabelColor
             ]
@@ -514,7 +512,7 @@ private final class MessageCell: NSTableCellView {
         let highlighted = timeline.highlightedMessageKey == row.id
         let replying = timeline.activeReplyRootID == row.message.messageID
         let fill = highlighted ? NSColor.systemYellow.withAlphaComponent(0.22) :
-            (layout.outgoing || replying ? TeamsPalette.brandTintNS : TeamsPalette.canvasNS)
+            (layout.outgoing || replying ? TeamsPalette.brandTintNS : TeamsPalette.cardNS)
         fill.setFill()
         NSBezierPath(roundedRect: layout.bubble, xRadius: 6, yRadius: 6).fill()
         if row.message.mentions?.contains(where: { $0.userID == timeline.workspace.profile.userID }) == true {

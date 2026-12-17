@@ -5,14 +5,19 @@ struct SidebarView: View {
     let workspace: AccountWorkspace
     var focusedTarget: FocusState<FocusTarget?>.Binding
     @State private var unreadOnly = false
+    @State private var draftsOnly = false
+    @State private var favoritesExpanded = true
+    @State private var chatsExpanded = true
     @State private var query = ""
     @State private var collapsedTeams = Set<String>()
 
     private var results: [Conversation] {
         workspace.conversations.filter { chat in
             workspace.activeSection.includes(chat) && (!unreadOnly || chat.unreadCount > 0)
+                && (!draftsOnly || !workspace.draft(for: chat.chatID).isEmpty)
                 && (query.isEmpty || chat.title.localizedStandardContains(query)
                     || chat.subtitle?.localizedStandardContains(query) == true
+                    || workspace.participantNames(in: chat).contains { $0.localizedStandardContains(query) }
                     || workspace.preview(for: chat)?.localizedStandardContains(query) == true)
         }
     }
@@ -81,6 +86,20 @@ struct SidebarView: View {
                     .help(error).padding(8)
             }
 
+            if !channels {
+                Button {
+                    draftsOnly.toggle()
+                } label: {
+                    Label("Drafts", systemImage: "square.and.pencil")
+                        .foregroundStyle(draftsOnly ? TeamsPalette.brand : Color.secondary)
+                        .padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+                        .background(draftsOnly ? TeamsPalette.brandTint : .clear, in: RoundedRectangle(cornerRadius: 6))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 6)
+                .accessibilityAddTraits(draftsOnly ? .isSelected : [])
+            }
             let chats = results
             ScrollViewReader { reader in
                 ScrollView {
@@ -91,7 +110,10 @@ struct SidebarView: View {
                         } else if workspace.activeSection == .channels {
                             teamSections(chats)
                         } else {
-                            ForEach(chats.sorted { $0.lastActivityAt > $1.lastActivityAt }, content: row)
+                            let favorites = workspace.favoriteChatIDs
+                            let ordered = chats.sorted { $0.lastActivityAt > $1.lastActivityAt }
+                            chatSection("Favorites", ordered.filter { favorites.contains($0.chatID) }, $favoritesExpanded)
+                            chatSection("Chats", ordered.filter { !favorites.contains($0.chatID) }, $chatsExpanded)
                         }
                     }
                     .padding(6)
@@ -100,6 +122,8 @@ struct SidebarView: View {
                 .onChange(of: workspace.selectedChatID, initial: true) {
                     guard let chat = workspace.selectedConversation else { return }
                     if chat.kind == .channel { collapsedTeams.remove(chat.teamKey) }
+                    else if workspace.favoriteChatIDs.contains(chat.chatID) { favoritesExpanded = true }
+                    else { chatsExpanded = true }
                     reader.scrollTo(chat.id)
                 }
             }
@@ -107,7 +131,26 @@ struct SidebarView: View {
         .background(TeamsPalette.sidebar)
         .onChange(of: workspace.activeSection == .channels) {
             query = ""
+            draftsOnly = false
             unreadOnly = false
+        }
+    }
+
+    @ViewBuilder
+    private func chatSection(_ title: String, _ chats: [Conversation], _ expanded: Binding<Bool>) -> some View {
+        if !chats.isEmpty {
+            let visible = expanded.wrappedValue || !query.isEmpty || draftsOnly || unreadOnly
+            Button { expanded.wrappedValue.toggle() } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: visible ? "chevron.down" : "chevron.right").font(.caption2)
+                    Text(title).font(.callout)
+                }
+                .foregroundStyle(.secondary)
+                .padding(7).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!query.isEmpty || draftsOnly || unreadOnly)
+            if visible { ForEach(chats, content: row) }
         }
     }
 
@@ -199,6 +242,13 @@ struct SidebarView: View {
         .buttonStyle(.plain)
         .accessibilityValue(chat.kind == .direct ? workspace.presence(for: chat).title : "")
         .contextMenu {
+            if chat.kind != .channel {
+                let favorite = workspace.favoriteChatIDs.contains(chat.chatID)
+                Button(favorite ? "Remove from Favorites" : "Add to Favorites", systemImage: favorite ? "star.slash" : "star") {
+                    workspace.toggleFavorite(chat.key)
+                    if favorite { chatsExpanded = true } else { favoritesExpanded = true }
+                }
+            }
             Button("Mark as read", systemImage: "checkmark.circle") {
                 workspace.markConversationRead(chat.chatID)
             }

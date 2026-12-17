@@ -264,6 +264,16 @@ extension TeamsNativeChatServiceTests {
         #expect(chats.allSatisfy { $0.unreadCount == 0 })
     }
 
+    @Test func fileOnlyMessage() async throws {
+        let service = try service { _ in
+            (#"{"messages":[{"id":"42","properties":{"files":"[{\"fileName\":\"Notes.pdf\"}]"}}]}"#, 200)
+        }
+        let profile = await service.profile
+        let destination = Destination(accountID: profile.id, sessionGeneration: SessionGeneration(), chatID: ChatID("group"))
+        let page = try await service.fetchMessages(for: destination, limit: 10)
+        #expect(page.messages.map(\.body) == ["[File] Notes.pdf"])
+    }
+
     @Test("Native reactions display named, hexadecimal and toned emoji and retain the removal key")
     func nativeEmojiKeys() async throws {
         let service = try service { request in

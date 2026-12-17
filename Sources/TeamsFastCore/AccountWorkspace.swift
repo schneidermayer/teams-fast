@@ -24,6 +24,7 @@ public final class AccountWorkspace: Identifiable {
         draftsByChat.compactMapValues(\.replyingToMessageID)
     }
     public var activeSection: WorkspaceSection = .chat
+    public private(set) var favoriteChatIDs = Set<ChatID>()
     public var draftsByChat: [ChatID: DraftState] = [:]
     public var scrollAnchorsByChat: [ChatID: ScrollAnchor] = [:]
     public private(set) var unseenBelowCountByChat: [ChatID: Int] = [:]
@@ -72,7 +73,7 @@ public final class AccountWorkspace: Identifiable {
     @ObservationIgnored private var seenEventIDsByChat: [ChatID: Set<EventID>] = [:]
     @ObservationIgnored private var seenMessageIDsByChat: [ChatID: Set<MessageID>] = [:]
     @ObservationIgnored private var pendingReactions: [MessageKey: [String: UUID]] = [:]
-    @ObservationIgnored private var rosters: [ChatID: [Mention]] = [:]
+    private var rosters: [ChatID: [Mention]] = [:]
     @ObservationIgnored private var lastChatRefresh: Date?
     @ObservationIgnored private var draftSave: Task<Void, Never>?
     @ObservationIgnored private var loadingChats = Set<ChatID>()
@@ -272,6 +273,13 @@ public final class AccountWorkspace: Identifiable {
         return snapshot
     }
 
+    public func toggleFavorite(_ key: ConversationKey) {
+        guard !isSignedOut, key.accountID == accountID,
+              let chat = conversation(for: key.chatID), chat.kind != .channel else { return }
+        if !favoriteChatIDs.insert(key.chatID).inserted { favoriteChatIDs.remove(key.chatID) }
+        persistCacheIfConfigured()
+    }
+
     public func draft(for chatID: ChatID) -> DraftState {
         draftsByChat[chatID] ?? DraftState()
     }
@@ -291,11 +299,27 @@ public final class AccountWorkspace: Identifiable {
         if draftSave != nil { persistCacheIfConfigured() }
     }
 
+    public func participantNames(in chat: Conversation) -> [String] {
+        guard !isSignedOut, chat.key.accountID == accountID else { return [] }
+        if !chat.participants.isEmpty { return chat.participants }
+        return rosters[chat.chatID]?.map(\.displayName) ?? []
+    }
+
+    public func loadParticipants(in key: ConversationKey) async {
+        guard !isSignedOut, key.accountID == accountID,
+              let chat = conversation(for: key.chatID), chat.kind == .group, chat.participants.isEmpty else { return }
+        _ = try? await loadRoster(in: key.chatID)
+    }
+
     public func mentionCandidates(in chatID: ChatID) async throws -> [Mention] {
         guard canSend(in: chatID), let chat = conversation(for: chatID) else { return [] }
         if let peer = chat.peerID, peer != profile.userID, chat.title != "Direct Chat" {
             return [Mention(userID: peer, displayName: chat.title)]
         }
+        return try await loadRoster(in: chatID)
+    }
+
+    private func loadRoster(in chatID: ChatID) async throws -> [Mention] {
         if let roster = rosters[chatID] { return roster }
         let destination = Destination(accountID: accountID, sessionGeneration: sessionGeneration, chatID: chatID)
         let senders = messages(for: chatID).reversed().compactMap { message -> Mention? in
@@ -875,6 +899,7 @@ public final class AccountWorkspace: Identifiable {
         timelineCacheByChat.removeAll()
         selectedChatID = nil
         lastViewed.removeAll()
+        favoriteChatIDs.removeAll()
         draftsByChat.removeAll()
         scrollAnchorsByChat.removeAll()
         unseenBelowCountByChat.removeAll()
@@ -1115,6 +1140,7 @@ public final class AccountWorkspace: Identifiable {
         else {
             return
         }
+        favoriteChatIDs = snapshot.favoriteChatIDs
         setConversations(snapshot.conversations)
         for (chatID, messages) in snapshot.messagesByChat {
             mergeLoadedMessages(messages, into: chatID)
@@ -1150,6 +1176,7 @@ public final class AccountWorkspace: Identifiable {
             conversations: conversations,
             messagesByChat: messagesByChat,
             draftsByChat: draftsByChat,
+            favoriteChatIDs: favoriteChatIDs,
             calendarEvents: calendarEvents,
             mailFolders: mailFolders,
             mailByFolder: mailByFolder

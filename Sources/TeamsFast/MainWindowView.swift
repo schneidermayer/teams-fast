@@ -92,7 +92,7 @@ struct MainWindowView: View {
                     focusedTarget: $focusedTarget
                 )
                 .id(ObjectIdentifier(workspace))
-                .frame(width: 306)
+                .frame(width: 284)
 
                 Divider()
 

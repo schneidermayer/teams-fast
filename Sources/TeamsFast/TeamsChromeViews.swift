@@ -210,33 +210,30 @@ struct TeamsAppRailView: View {
                 .help("Connect work account")
         }
         .padding(.vertical, 6)
-        .frame(width: 72)
+        .frame(width: 66)
         .background(TeamsPalette.chrome)
     }
 
     private func item(_ title: String, icon: String, selected: Bool = false, badge: Int = 0,
                       action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 3) {
-                Image(systemName: icon)
-                    .symbolVariant(selected ? .fill : .none)
-                    .font(.system(size: 19))
-                    .frame(height: 21)
-                    .overlay(alignment: .topTrailing) {
-                        CountBadge(count: badge, color: .red).fixedSize().offset(x: 13, y: -4)
-                    }
-                Text(title).font(.system(size: 11, weight: selected ? .semibold : .medium))
-            }
-            .foregroundStyle(selected ? TeamsPalette.brand : .secondary)
-            .frame(maxWidth: .infinity, minHeight: 46, maxHeight: 58)
-            .background(selected ? TeamsPalette.brandTint : .clear, in: RoundedRectangle(cornerRadius: 7))
-            .padding(.horizontal, 5)
-            .overlay(alignment: .leading) {
-                if selected { Capsule().fill(TeamsPalette.brand).frame(width: 3, height: 28) }
-            }
-            .contentShape(Rectangle())
+            Image(systemName: icon)
+                .symbolVariant(selected ? .fill : .none)
+                .font(.system(size: 19))
+                .frame(height: 21)
+                .overlay(alignment: .topTrailing) {
+                    CountBadge(count: badge, color: .red).fixedSize().offset(x: 13, y: -4)
+                }
+                .foregroundStyle(selected ? TeamsPalette.brand : .secondary)
+                .frame(maxWidth: .infinity, minHeight: 44, maxHeight: 44)
+                .padding(.horizontal, 5)
+                .overlay(alignment: .leading) {
+                    if selected { Capsule().fill(TeamsPalette.brand).frame(width: 3, height: 28) }
+                }
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .help(title)
         .accessibilityLabel(badge > 0 ? "\(title), \(badge) unread" : title)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

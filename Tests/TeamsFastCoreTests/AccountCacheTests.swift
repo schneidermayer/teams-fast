@@ -4,6 +4,30 @@ import Testing
 
 @Suite("Per-Account Local Cache: Isolation, Retention, and Deletion")
 struct AccountCacheTests {
+    @Test @MainActor
+    func favoritesAreLocalToEachAccount() async throws {
+        let directory = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = FileAccountCacheStore(baseDirectory: directory)
+        let app = AppCoordinator(cacheStore: store)
+        let pair = DemoFixtures.makeDemoPair()
+        let cedar = app.addAccount(profile: pair.cedar.profile, service: DemoChatService(seed: pair.cedar))
+        let harbor = app.addAccount(profile: pair.harbor.profile, service: DemoChatService(seed: pair.harbor))
+        await app.loadAll()
+        let group = try #require(cedar.conversation(for: ChatID("grp-release")))
+        cedar.toggleFavorite(group.key)
+        harbor.toggleFavorite(group.key)
+        #expect(harbor.favoriteChatIDs.isEmpty)
+        let restored = AppCoordinator(cacheStore: store).addAccount(profile: pair.cedar.profile, service: DemoChatService(seed: pair.cedar))
+        restored.hydrateFromCacheOnly()
+        #expect(restored.favoriteChatIDs == [group.chatID])
+        cedar.toggleFavorite(group.key)
+        #expect(cedar.favoriteChatIDs.isEmpty)
+        app.removeAccount(cedar.accountID)
+        cedar.toggleFavorite(group.key)
+        #expect(cedar.favoriteChatIDs.isEmpty)
+    }
+
     @Test("Draft changes coalesce, flush before quit and never restore after account removal")
     @MainActor
     func draftPersistence() async throws {

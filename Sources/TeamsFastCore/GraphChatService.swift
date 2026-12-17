@@ -523,9 +523,10 @@ public actor GraphChatService: ChatService {
     private func mapMessage(_ dto: GraphChatMessageDTO, in chatID: ChatID, parent: MessageID? = nil) -> ChatMessage? {
         guard dto.messageType?.lowercased() != "systemeventmessage" else { return nil }
         let raw = dto.body?.content ?? ""
-        let plain = dto.body?.contentType?.lowercased() == "html"
+        let text = dto.body?.contentType?.lowercased() == "html"
             ? Self.stripHTML(raw, chat: true)
             : raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let plain = SharedFile.append(dto.attachments, to: text)
         guard !plain.isEmpty else { return nil }
         var message = ChatMessage(
             key: MessageKey(accountID: profile.id, chatID: chatID, messageID: MessageID(dto.id)),
@@ -1098,7 +1099,8 @@ public actor GraphChatService: ChatService {
             normalized = normalized.replacing(/(?i)<img\b[^>]*>/) { tag in
                 guard let alt = tag.output.firstMatch(of: /(?i)\balt=["']([^"'<>]+)["']/)?.1,
                       alt.count <= 80 else { return "[Image]" }
-                return String(alt)
+                if alt.count == 1 || tag.output.localizedCaseInsensitiveContains("emoji") { return String(alt) }
+                return "[Image] \(alt)"
             }
             normalized = normalized.replacing(/(?i)<a\s[^>]*?\bhref=["'](https?:\/\/[^"'<>\s]+)["'][^>]*>([^<]*)<\/a>/) { match in
                 let (_, link, label) = match.output
@@ -1198,13 +1200,14 @@ private struct GraphChatMessageDTO: Decodable {
     let createdDateTime: String?
     let from: GraphFromDTO?
     let body: GraphMessageBodyDTO?
+    let attachments: [SharedFile]?
     let reactions: [GraphReactionDTO]?
     let mentions: [GraphMentionDTO]?
     let replies: [GraphChatMessageDTO]?
     let repliesNextLink: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, messageType, replyToId, createdDateTime, from, body, reactions, mentions, replies
+        case id, messageType, replyToId, createdDateTime, from, body, attachments, reactions, mentions, replies
         case repliesNextLink = "replies@odata.nextLink"
     }
 }

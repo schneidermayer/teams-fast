@@ -20,6 +20,9 @@ swift run teams-fast --demo
 ./scripts/install-app.sh
 ```
 
+- Right-click a chat to add it to **Favorites** in this account’s local cache. **Drafts** filters the current chat list to unsent messages.
+- Filter groups by participant name or open the people icon in a group to search its loaded roster.
+- **Shared** finds file names, links and image references in loaded messages. Jump to the message or open supported work chats in Microsoft Teams to view the original.
 - **Read all** marks one account’s chats and channels as read. In Mail, it covers loaded messages in the current folder.
 - Hover over a message for five quick reactions. Use the smiley to search for more emoji or click your reaction to remove it.
 - **Status** in the top bar lets you set your Teams availability for one hour or reset it.

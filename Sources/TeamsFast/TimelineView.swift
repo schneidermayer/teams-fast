@@ -8,6 +8,8 @@ struct TimelineView: View {
     var focusedTarget: FocusState<FocusTarget?>.Binding
 
     @State private var jumpToBottomToken = UUID()
+    @State private var sharedChat: ConversationKey?
+    @State private var showingPeople = false
     @State private var pendingMeeting: MeetingHandoffRequest?
 
     var body: some View {
@@ -43,40 +45,47 @@ struct TimelineView: View {
                     .padding(.vertical, 6)
                 }
 
-                NativeTimelineView(
-                    workspace: workspace,
-                    conversation: conversation,
-                    snapshot: workspace.timelineSnapshot(for: chatID),
-                    timelineRevision: workspace.timelineRevision,
-                    canLoadPhotos: workspace.canLoadPhotos,
-                    activeReplyRootID: workspace.draft(for: chatID).replyingToMessageID,
-                    highlightedMessageKey: coordinator.highlightedMessageKey,
-                    scrollTargetMessageKey: coordinator.scrollTargetMessageKey,
-                    scrollTargetToken: coordinator.scrollTargetToken,
-                    jumpToBottomToken: jumpToBottomToken,
-                    onReply: { messageID in
-                        workspace.setReplyingTo(messageID, for: chatID)
-                        focusedTarget.wrappedValue = .composer
-                    },
-                    onOpenMeeting: { url in
-                        pendingMeeting = coordinator.meetingHandoffRequest(for: url, in: conversation, workspace: workspace)
+                if sharedChat == conversation.key {
+                    SharedView(workspace: workspace, conversation: conversation) { destination in
+                        sharedChat = nil
+                        coordinator.openDestination(destination)
                     }
-                )
-                .overlay(alignment: .bottomTrailing) {
-                    let unseen = workspace.unseenBelowCount(for: chatID)
-                    if unseen > 0 {
-                        Button {
-                            workspace.jumpToBottom(for: chatID)
-                            jumpToBottomToken = UUID()
-                        } label: {
-                            Label("\(unseen) new \(unseen == 1 ? "message" : "messages")", systemImage: "arrow.down")
+                    .id(conversation.key)
+                } else {
+                    NativeTimelineView(
+                        workspace: workspace,
+                        conversation: conversation,
+                        snapshot: workspace.timelineSnapshot(for: chatID),
+                        timelineRevision: workspace.timelineRevision,
+                        canLoadPhotos: workspace.canLoadPhotos,
+                        activeReplyRootID: workspace.draft(for: chatID).replyingToMessageID,
+                        highlightedMessageKey: coordinator.highlightedMessageKey,
+                        scrollTargetMessageKey: coordinator.scrollTargetMessageKey,
+                        scrollTargetToken: coordinator.scrollTargetToken,
+                        jumpToBottomToken: jumpToBottomToken,
+                        onReply: { messageID in
+                            workspace.setReplyingTo(messageID, for: chatID)
+                            focusedTarget.wrappedValue = .composer
+                        },
+                        onOpenMeeting: { url in
+                            pendingMeeting = coordinator.meetingHandoffRequest(for: url, in: conversation, workspace: workspace)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(TeamsPalette.brand)
-                        .padding(14)
+                    )
+                    .overlay(alignment: .bottomTrailing) {
+                        let unseen = workspace.unseenBelowCount(for: chatID)
+                        if unseen > 0 {
+                            Button {
+                                workspace.jumpToBottom(for: chatID)
+                                jumpToBottomToken = UUID()
+                            } label: {
+                                Label("\(unseen) new \(unseen == 1 ? "message" : "messages")", systemImage: "arrow.down")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(TeamsPalette.brand)
+                            .padding(14)
+                        }
                     }
                 }
-
                 ComposerView(workspace: workspace, chatID: chatID, focusedTarget: focusedTarget)
                     .id(conversation.key)
                     .id(ObjectIdentifier(workspace))
@@ -90,7 +99,12 @@ struct TimelineView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(TeamsPalette.card)
+        .background(TeamsPalette.canvas)
+        .onChange(of: workspace.selectedConversation?.key) {
+            sharedChat = nil
+            showingPeople = false
+        }
+        .onChange(of: coordinator.scrollTargetToken) { sharedChat = nil }
         .onChange(of: ObjectIdentifier(workspace)) { pendingMeeting = nil }
         .alert("Open Meeting in Browser", isPresented: Binding(
             get: { pendingMeeting != nil },
@@ -133,7 +147,29 @@ struct TimelineView: View {
             .lineLimit(1)
             .help(conversation.title)
 
-            Spacer()
+            ForEach([false, true], id: \.self) { shared in
+                let selected = shared == (sharedChat == conversation.key)
+                Button(shared ? "Shared" : "Chat") { sharedChat = shared ? conversation.key : nil }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .frame(height: 56)
+                    .overlay(alignment: .bottom) {
+                        if selected { Rectangle().fill(TeamsPalette.brand).frame(height: 3) }
+                    }
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+            Spacer(minLength: 0)
+            if conversation.kind == .group {
+                Button { showingPeople.toggle() } label: {
+                    Image(systemName: "person.2").font(.title3)
+                }
+                .buttonStyle(.plain)
+                .help("View participants")
+                .accessibilityLabel("View participants")
+                .popover(isPresented: $showingPeople) {
+                    ParticipantsView(workspace: workspace, conversation: conversation)
+                }
+            }
             CallButtons(workspace: workspace, conversation: conversation)
                 .id(conversation.key)
             Button {

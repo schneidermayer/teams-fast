@@ -75,6 +75,18 @@ struct GraphMessagingTests {
         #expect(transport.recordedRequests().count == 4)
     }
 
+    @Test func fileOnlyMessage() async throws {
+        let transport = MockHTTPTransport { request in
+            let url = try #require(request.url)
+            let json = #"{"value":[{"id":"100","attachments":[{"name":"Notes.pdf","contentType":"reference"}]}]}"#
+            return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        let service = try service(transport)
+        let destination = Destination(accountID: profile.id, sessionGeneration: generation, chatID: ChatID("group"))
+        let page = try await service.fetchMessages(for: destination, limit: 50)
+        #expect(page.messages.map(\.body) == ["[File] Notes.pdf"])
+    }
+
     @Test("Refreshing recent messages preserves the next older Graph page and the end of history")
     func historyRefresh() async throws {
         let base = "https://graph.microsoft.com/v1.0/me/chats/group/messages"

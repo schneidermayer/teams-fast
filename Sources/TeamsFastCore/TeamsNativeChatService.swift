@@ -564,8 +564,10 @@ private struct TeamsNativeMessage: Decodable {
     }
 
     var text: String? {
-        guard !isSystem, let content else { return nil }
-        let value = messageType == "Text" ? content : GraphChatService.stripHTML(content, chat: true)
+        guard !isSystem else { return nil }
+        let raw = content ?? ""
+        let text = messageType == "Text" ? raw : GraphChatService.stripHTML(raw, chat: true)
+        let value = SharedFile.append(properties?.files, to: text)
         return value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : value
     }
 
@@ -590,23 +592,25 @@ private struct TeamsNativeMessage: Decodable {
 private struct TeamsMessageProperties: Decodable {
     let parentMessageID: TeamsMessageIdentifier?
     let emotions: [TeamsEmotion]
+    let files: [SharedFile]
     let mentions: [TeamsMention]
 
     enum CodingKeys: String, CodingKey {
         case parentMessageID = "parentMessageId"
-        case emotions, mentions
+        case emotions, mentions, files
     }
 
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         parentMessageID = try fields.decodeIfPresent(TeamsMessageIdentifier.self, forKey: .parentMessageID)
-        // Both properties may arrive as embedded JSON strings.
+        // Lists may arrive as embedded JSON strings.
         func list<T: Decodable>(_ key: CodingKeys) -> [T] {
             if let json = try? fields.decode(String.self, forKey: key) {
                 return (try? JSONDecoder().decode([T].self, from: Data(json.utf8))) ?? []
             }
             return (try? fields.decode([T].self, forKey: key)) ?? []
         }
+        files = list(.files)
         emotions = list(.emotions)
         mentions = list(.mentions)
     }
