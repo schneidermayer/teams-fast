@@ -35,7 +35,12 @@ struct EntraOAuthTests {
         let config = EntraOAuthConfiguration()
         #expect(config.clientID == "1fec8e78-bce4-4aaf-ab1b-5451cc387264")
         #expect(config.redirectURI.absoluteString == "https://login.microsoftonline.com/common/oauth2/nativeclient")
-        #expect(config.scopes == ["offline_access", "https://graph.microsoft.com/.default"])
+        #expect(config.scopes == [
+            "offline_access",
+            "https://graph.microsoft.com/User.Read",
+            "https://graph.microsoft.com/Chat.Read",
+            "https://graph.microsoft.com/.default",
+        ])
 
         let transport = MockHTTPTransport { request in
             let url = try #require(request.url)
@@ -47,7 +52,7 @@ struct EntraOAuthTests {
                 #expect(request.value(forHTTPHeaderField: "return-client-request-id") == "true")
                 #expect(request.value(forHTTPHeaderField: "client-request-id")?.isEmpty == false)
                 let body = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
-                #expect(body.contains("scope=offline_access%20https://graph.microsoft.com/.default"))
+                #expect(body.contains("scope=offline_access%20https://graph.microsoft.com/User.Read%20https://graph.microsoft.com/Chat.Read%20https://graph.microsoft.com/.default"))
                 #expect(!body.contains("client_secret"))
                 return (Data(#"{"access_token":"\#(accessToken)","refresh_token":"renew","expires_in":3600}"#.utf8),
                         HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
@@ -64,7 +69,7 @@ struct EntraOAuthTests {
         #expect(query.contains(URLQueryItem(name: "redirect_uri", value: config.redirectURI.absoluteString)))
         #expect(query.contains(URLQueryItem(name: "haschrome", value: "1")))
         #expect(query.contains(URLQueryItem(name: "x-client-SKU", value: "MSAL.xplat.macOS")))
-        #expect(query.contains(URLQueryItem(name: "scope", value: "offline_access https://graph.microsoft.com/.default")))
+        #expect(query.contains(URLQueryItem(name: "scope", value: "offline_access https://graph.microsoft.com/User.Read https://graph.microsoft.com/Chat.Read https://graph.microsoft.com/.default")))
 
         let callback = URL(string: "\(config.redirectURI.absoluteString)?code=teams-code&state=state")!
         #expect(try client.parseCallbackURL(callback, expectedState: "state", redirectURI: config.redirectURI) == "teams-code")

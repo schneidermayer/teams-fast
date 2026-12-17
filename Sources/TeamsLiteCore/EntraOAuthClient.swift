@@ -62,6 +62,8 @@ public struct EntraOAuthConfiguration: Equatable, Sendable {
     public static let defaultGraphBaseURL = URL(string: "https://graph.microsoft.com/v1.0")!
     public static let microsoftTeamsScopes = [
         "offline_access",
+        "https://graph.microsoft.com/User.Read",
+        "https://graph.microsoft.com/Chat.Read",
         "https://graph.microsoft.com/.default",
     ]
 
