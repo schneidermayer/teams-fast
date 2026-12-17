@@ -138,7 +138,7 @@ extension AccountWorkspace {
     }
 
     public var canMonitorPresence: Bool {
-        (canLoadPhotos || keepGreenEnabled || isSettingStatus) && connectionState.isConnected &&
+        (isLoaded || canLoadPhotos || keepGreenEnabled || isSettingStatus) && connectionState.isConnected &&
             (service as? GraphChatService)?.configuration.canReadOwnPresence == true
     }
 
@@ -155,14 +155,16 @@ extension AccountWorkspace {
         let generation = sessionGeneration
         let revision = presenceRevision
         nextPresenceRefresh = .now + .seconds(60)
-        let peers = canLoadPhotos && graph.configuration.canReadPresence
+        let peers = graph.configuration.canReadPresence
             ? conversations.compactMap { $0.kind == .direct ? $0.peerID : nil } : []
+        var failure: String?
         let updated: [UserID: UserPresence]
         do {
             updated = try await graph.presence(accountID: accountID, userIDs: peers + [profile.userID])
         } catch {
             guard revision == presenceRevision else { return }
             updated = [:]
+            failure = "Could not load online status. \(error.localizedDescription)"
             switch error {
             case ChatServiceError.rateLimited(let seconds):
                 nextPresenceRefresh = .now + .seconds(max(seconds ?? 60, 60))
@@ -176,6 +178,7 @@ extension AccountWorkspace {
             nextPresenceRefresh = .now
             return
         }
+        if presenceError != failure { presenceError = failure }
         if updated != presenceByUser { presenceByUser = updated }
         presenceExpiry?.cancel()
         if !updated.isEmpty {

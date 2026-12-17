@@ -260,11 +260,28 @@ struct PresenceTests {
         #expect(workspace.ownPresence == .available)
         #expect(workspace.presence(for: chat) == .doNotDisturb)
         #expect(workspace.presence(for: UserID("other")) == .unknown)
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = FileAccountCacheStore(baseDirectory: directory)
+        try cache.save(CachedWorkspaceSnapshot(
+            accountID: profile.id, sessionGeneration: workspace.sessionGeneration, savedAt: Date(),
+            conversations: [chat], messagesByChat: [:], draftsByChat: [:]
+        ))
+        let restored = AppCoordinator(cacheStore: cache).addAccount(profile: profile, service: try service(transport))
+        restored.hydrateFromCacheOnly()
+        #expect(!restored.canLoadPhotos)
+        #expect(restored.canMonitorPresence)
+        await restored.refreshPresence()
+        #expect(restored.presence(for: chat) == .doNotDisturb)
+        #expect(transport.recordedRequests().count == 3)
+
         denied.withLock { $0 = true }
         workspace.nextPresenceRefresh = .now
         await workspace.refreshPresence()
         #expect(workspace.presence(for: chat) == .unknown)
         #expect(workspace.ownPresence == .unknown)
+        #expect(workspace.presenceError?.contains("403") == true)
         #expect(workspace.lastErrorMessage == nil)
         #expect(workspace.connectionState.isConnected)
         workspace.signOut()

@@ -101,7 +101,7 @@ private struct PresenceControl: View {
 
     var body: some View {
         let enabled = workspace.keepGreenEnabled
-        let error = workspace.statusError ?? workspace.keepGreenError
+        let error = workspace.statusError ?? workspace.keepGreenError ?? workspace.presenceError
         let status = workspace.ownPresence
         Button {
             showingStatus.toggle()
@@ -164,7 +164,7 @@ private struct PresenceControl: View {
                     .disabled(workspace.isUpdatingKeepGreen || (!enabled && !workspace.canKeepGreen))
                     if workspace.isUpdatingKeepGreen { ProgressView().controlSize(.small) }
                 }
-                ForEach([workspace.statusError, workspace.keepGreenError].compactMap { $0 }, id: \.self) { message in
+                ForEach([workspace.statusError, workspace.keepGreenError, workspace.presenceError].compactMap { $0 }, id: \.self) { message in
                     Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                         .textSelection(.enabled)
                 }
