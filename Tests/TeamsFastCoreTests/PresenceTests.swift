@@ -265,6 +265,96 @@ struct PresenceTests {
         #expect(workspace.presenceReader == nil)
     }
 
+
+    @Test("Native Teams presence uses the Teams presence resource and maps availability")
+    func nativeTeamsPresence() async throws {
+        let peer = "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB"
+        let store = InMemoryCredentialStore()
+        try store.save(StoredAccountCredentials(
+            accountID: profile.id, tenantID: profile.tenantID, userID: profile.userID,
+            accessToken: "expired", refreshToken: "refresh", expiresAt: .distantPast
+        ))
+        let transport = MockHTTPTransport { request in
+            let url = try #require(request.url)
+            switch url.host {
+            case "login.microsoftonline.com":
+                let form = String(decoding: request.httpBody ?? Data(), as: UTF8.self).removingPercentEncoding ?? ""
+                #expect(form.contains("client_id=\(EntraOAuthConfiguration.microsoftTeamsClientID)"))
+                #expect(form.contains("scope=offline_access https://presence.teams.microsoft.com/.default"))
+                return (Data(#"{"access_token":"presence-token","refresh_token":"rotated","expires_in":3600}"#.utf8),
+                        HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            case "teams.cloud.microsoft":
+                #expect(url.path == "/ups/global/v1/presence/getpresence")
+                #expect(url.absoluteString.hasSuffix("/v1/presence/getpresence/"))
+                #expect(request.httpMethod == "POST")
+                #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer presence-token")
+                #expect(request.value(forHTTPHeaderField: "x-ms-client-user-agent") == "Teams-V2-Desktop")
+                let body = try JSONDecoder().decode([[String: String]].self, from: try #require(request.httpBody))
+                #expect(body == [
+                    ["mri": "8:orgid:\(profile.userID.rawValue)"],
+                    ["mri": "8:orgid:\(peer.lowercased())"],
+                ])
+                let json = """
+                [{"mri":"8:orgid:\(profile.userID.rawValue)","presence":{"availability":"Available","activity":"Available"}},
+                 {"mri":"8:orgid:\(peer.lowercased())","presence":{"availability":"DoNotDisturb","activity":"DoNotDisturb"}},
+                 {"mri":"8:orgid:other","presence":{"availability":"Offline"}}]
+                """
+                return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            default: throw URLError(.badURL)
+            }
+        }
+        let session = RefreshingGraphTokenProvider(
+            store: store, configuration: EntraOAuthConfiguration(), oauthClient: EntraOAuthClient(transport: transport)
+        )
+        let config = EntraOAuthConfiguration().graphConfiguration(for: profile, allowSend: true)
+        let graph = GraphChatService(
+            profile: profile, configuration: config,
+            tokenProvider: SupplementalGraphTokenProvider(session: session), transport: transport
+        )
+        let result = try await graph.presence(accountID: profile.id, userIDs: [profile.userID, UserID(peer), UserID("other")])
+        #expect(result == [profile.userID: .available, UserID(peer.lowercased()): .doNotDisturb])
+        let saved = try #require(try store.load(for: profile.id))
+        #expect(saved.refreshToken == "rotated")
+    }
+
+    @Test("Native Teams status uses the Teams presence resource and forceavailability")
+    func nativeTeamsStatus() async throws {
+        let store = InMemoryCredentialStore()
+        try store.save(StoredAccountCredentials(
+            accountID: profile.id, tenantID: profile.tenantID, userID: profile.userID,
+            accessToken: "expired", refreshToken: "refresh", expiresAt: .distantPast
+        ))
+        let transport = MockHTTPTransport { request in
+            let url = try #require(request.url)
+            switch url.host {
+            case "login.microsoftonline.com":
+                let form = String(decoding: request.httpBody ?? Data(), as: UTF8.self).removingPercentEncoding ?? ""
+                #expect(form.contains("scope=offline_access https://presence.teams.microsoft.com/.default"))
+                return (Data(#"{"access_token":"presence-token","expires_in":3600}"#.utf8),
+                        HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            case "teams.cloud.microsoft":
+                #expect(url.path == "/ups/global/v1/me/forceavailability")
+                #expect(url.absoluteString.hasSuffix("/v1/me/forceavailability/"))
+                #expect(request.httpMethod == "PUT")
+                #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer presence-token")
+                #expect(request.value(forHTTPHeaderField: "x-ms-client-caller") == "setPresence")
+                let body = try JSONDecoder().decode([String: String].self, from: try #require(request.httpBody))
+                #expect(body == ["availability": "Busy"])
+                return (Data(), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            default: throw URLError(.badURL)
+            }
+        }
+        let session = RefreshingGraphTokenProvider(
+            store: store, configuration: EntraOAuthConfiguration(), oauthClient: EntraOAuthClient(transport: transport)
+        )
+        let config = EntraOAuthConfiguration().graphConfiguration(for: profile, allowSend: true)
+        let graph = GraphChatService(
+            profile: profile, configuration: config,
+            tokenProvider: SupplementalGraphTokenProvider(session: session), transport: transport
+        )
+        try await graph.setPreferredPresence(.busy, accountID: profile.id)
+    }
+
     @Test("Presence refresh is throttled and optional consent errors clear stale statuses without disrupting chat")
     @MainActor
     func refresh() async throws {

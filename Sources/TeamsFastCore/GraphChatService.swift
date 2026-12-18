@@ -112,8 +112,19 @@ public struct URLSessionHTTPTransport: HTTPTransport {
     }
 }
 
+public enum GraphTokenResource: Sendable {
+    case graph, presence
+}
+
 public protocol GraphTokenProvider: Sendable {
     func accessToken(for accountID: AccountID) async throws -> String
+    func accessToken(for accountID: AccountID, resource: GraphTokenResource) async throws -> String
+}
+
+public extension GraphTokenProvider {
+    func accessToken(for accountID: AccountID, resource: GraphTokenResource) async throws -> String {
+        try await accessToken(for: accountID)
+    }
 }
 
 public struct CredentialStoreTokenProvider: GraphTokenProvider {
@@ -277,6 +288,10 @@ public actor GraphChatService: ChatService {
         guard configuration.canKeepGreen, status != .unknown else {
             throw ChatServiceError.readOnlyMode("Changing status needs Presence.ReadWrite permission.")
         }
+        if configuration.usesNativeTeamsChat {
+            try await setTeamsPreferredPresence(status)
+            return
+        }
         let action = status == nil ? "clearUserPreferredPresence" : "setUserPreferredPresence"
         let url = try endpoint(["users", profile.userID.rawValue, "presence", action])
         var body = [String: String]()
@@ -309,6 +324,9 @@ public actor GraphChatService: ChatService {
 
     func presence(accountID: AccountID, userIDs: [UserID]) async throws -> [UserID: UserPresence] {
         try verifyAccount(accountID)
+        if configuration.usesNativeTeamsChat {
+            return try await teamsPresence(accountID: accountID, userIDs: userIDs)
+        }
         struct Entry: Decodable {
             let id: String
             let availability: String?
@@ -334,6 +352,85 @@ public actor GraphChatService: ChatService {
             }
         }
         return result
+    }
+
+    // Teams desktop uses its own presence resource (`PresenceRW`), not Graph Presence.Read.All.
+    private func teamsPresence(accountID: AccountID, userIDs: [UserID]) async throws -> [UserID: UserPresence] {
+        struct Entry: Decodable {
+            struct Presence: Decodable {
+                let availability: String?
+                let activity: String?
+            }
+            let mri: String
+            let presence: Presence?
+        }
+        let ids = Set(userIDs.lazy.map { $0.rawValue.lowercased() }.filter { UUID(uuidString: $0) != nil })
+            .sorted()
+        guard !ids.isEmpty else { return [:] }
+        let token = try await tokenProvider.accessToken(for: profile.id, resource: .presence)
+        var result = [UserID: UserPresence]()
+        for start in stride(from: 0, to: ids.count, by: 650) {
+            try Task.checkCancellation()
+            let body = try JSONEncoder().encode(ids[start...].prefix(650).map { ["mri": "8:orgid:\($0)"] })
+            let request = teamsPresenceRequest(
+                "POST", path: "v1/presence/getpresence/", body: body, token: token, correlationID: UUID()
+            )
+            let (data, response) = try await transport.send(request)
+            try validateHTTPResponse(response, body: data)
+            for entry in try decode([Entry].self, from: data) {
+                let id = entry.mri.hasPrefix("8:orgid:")
+                    ? String(entry.mri.dropFirst("8:orgid:".count)).lowercased()
+                    : entry.mri.lowercased()
+                guard ids.contains(id) else { continue }
+                result[UserID(id)] = UserPresence(availability: entry.presence?.availability ?? entry.presence?.activity)
+            }
+        }
+        return result
+    }
+
+    private func setTeamsPreferredPresence(_ status: UserPresence?) async throws {
+        var body: Data?
+        if let status {
+            let availability = switch status {
+            case .doNotDisturb: "DoNotDisturb"
+            case .beRightBack: "BeRightBack"
+            default: status.rawValue
+            }
+            var payload = ["availability": availability]
+            if status == .offline { payload["activity"] = "OffWork" }
+            body = try JSONEncoder().encode(payload)
+        }
+        let token = try await tokenProvider.accessToken(for: profile.id, resource: .presence)
+        let request = teamsPresenceRequest(
+            "PUT", path: "v1/me/forceavailability/", body: body, token: token,
+            caller: "setPresence", correlationID: UUID()
+        )
+        let (data, response) = try await transport.send(request)
+        try validateHTTPResponse(response, body: data)
+    }
+
+    private func teamsPresenceRequest(
+        _ method: String,
+        path: String,
+        body: Data?,
+        token: String,
+        caller: String? = nil,
+        correlationID: UUID
+    ) -> URLRequest {
+        let url = URL(string: EntraOAuthConfiguration.microsoftTeamsPresenceBaseURL.absoluteString + path)!
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("Teams-V2-Desktop", forHTTPHeaderField: "x-ms-client-user-agent")
+        request.setValue(correlationID.uuidString.lowercased(), forHTTPHeaderField: "x-ms-correlation-id")
+        if let caller { request.setValue(caller, forHTTPHeaderField: "x-ms-client-caller") }
+        if configuration.clientID == EntraOAuthConfiguration.microsoftTeamsClientID {
+            request.setValue(EntraOAuthConfiguration.microsoftTeamsUserAgent, forHTTPHeaderField: "User-Agent")
+        }
+        request.httpBody = body
+        return request
     }
 
     enum PhotoID: Hashable, Sendable {

@@ -218,7 +218,9 @@ extension AccountWorkspace {
                 nextPresenceRefresh = .now + .seconds(max(seconds ?? 60, 60))
             case ChatServiceError.unavailable(let reason):
                 if reason.contains("HTTP 403") {
-                    failure = "Microsoft denied online status (HTTP 403). Use an approved Entra app with Presence.Read.All."
+                    failure = graph.configuration.usesNativeTeamsChat
+                        ? "Microsoft denied online status (HTTP 403)."
+                        : "Microsoft denied online status (HTTP 403). Use an approved Entra app with Presence.Read.All."
                 }
                 nextPresenceRefresh = .now + .seconds(900)
             default: break

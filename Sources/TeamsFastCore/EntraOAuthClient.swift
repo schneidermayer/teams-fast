@@ -60,6 +60,8 @@ public struct EntraOAuthConfiguration: Equatable, Sendable {
     public static let defaultGraphBaseURL = URL(string: "https://graph.microsoft.com/v1.0")!
     public static let microsoftTeamsUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0 Teams/26304.1206.5384.1209/50"
     public static let microsoftTeamsScopes = ["offline_access", "https://api.spaces.skype.com/.default"]
+    public static let microsoftTeamsPresenceScopes = ["offline_access", "https://presence.teams.microsoft.com/.default"]
+    public static let microsoftTeamsPresenceBaseURL = URL(string: "https://teams.cloud.microsoft/ups/global/")!
 
     public init(
         clientID: String = EntraOAuthConfiguration.microsoftTeamsClientID,
@@ -624,11 +626,24 @@ public struct EntraOAuthClient: Sendable {
 }
 
 public actor RefreshingGraphTokenProvider: GraphTokenProvider {
+    fileprivate enum Resource: Hashable, Sendable {
+        case session, graph, presence
+
+        var title: String {
+            switch self {
+            case .session: "Session"
+            case .graph: "Microsoft Graph"
+            case .presence: "Teams presence"
+            }
+        }
+    }
+
     private let store: any CredentialStore
     private let configuration: EntraOAuthConfiguration
     private let oauthClient: EntraOAuthClient
     private let expirySkewSeconds: TimeInterval
     private let now: @Sendable () -> Date
+    private let nativeTeams: Bool
 
     public init(
         store: any CredentialStore,
@@ -642,47 +657,64 @@ public actor RefreshingGraphTokenProvider: GraphTokenProvider {
         self.oauthClient = oauthClient
         self.expirySkewSeconds = expirySkewSeconds
         self.now = now
+        self.nativeTeams = configuration.scopes.contains { $0.lowercased().contains("api.spaces.skype.com") }
     }
 
-    // A native account has two audiences but only one rotating refresh token.
-    // Keep Graph bearer tokens in memory and serialize refreshes for each account.
-    private var graphTokens: [AccountID: (token: String, expiry: Date)] = [:]
-    private var refreshes: [AccountID: (graph: Bool, task: Task<String, Error>)] = [:]
+    // A native account has several audiences but only one rotating refresh token.
+    // Keep resource tokens in memory and serialize refreshes for each account.
+    private var cachedTokens: [AccountID: [Resource: (token: String, expiry: Date)]] = [:]
+    private var refreshes: [AccountID: (resource: Resource, task: Task<String, Error>)] = [:]
 
     public func accessToken(for accountID: AccountID) async throws -> String {
-        try await token(for: accountID, additionalGraphResource: false)
+        try await token(for: accountID, resource: .session)
     }
 
-    fileprivate func token(for accountID: AccountID, additionalGraphResource graph: Bool) async throws -> String {
+    public func accessToken(for accountID: AccountID, resource: GraphTokenResource) async throws -> String {
+        let resolved: Resource = switch resource {
+        case .graph: .graph
+        case .presence: .presence
+        }
+        return try await token(for: accountID, resource: resolved)
+    }
+
+    fileprivate func token(for accountID: AccountID, resource requested: Resource) async throws -> String {
         try Task.checkCancellation()
         guard let credentials = try store.load(for: accountID), credentials.accountID == accountID else {
             throw ChatServiceError.unavailable("Sign-in required for this account.")
         }
 
+        let resource = requested == .session || nativeTeams ? requested : .session
         let checkDate = now().addingTimeInterval(expirySkewSeconds)
-        if graph {
-            if let cached = graphTokens[accountID], cached.expiry > checkDate { return cached.token }
-        } else {
+        if resource == .session {
             let primary = credentials.accessToken.trimmingCharacters(in: .whitespacesAndNewlines)
             if !primary.isEmpty && !credentials.isExpired(asOf: checkDate) { return primary }
+        } else if let cached = cachedTokens[accountID]?[resource], cached.expiry > checkDate {
+            return cached.token
         }
         if let pending = refreshes[accountID] {
-            if pending.graph == graph { return try await pending.task.value }
+            if pending.resource == resource { return try await pending.task.value }
             _ = await pending.task.result
-            return try await token(for: accountID, additionalGraphResource: graph)
+            return try await token(for: accountID, resource: requested)
         }
         guard let refreshToken = credentials.refreshToken?.trimmingCharacters(in: .whitespacesAndNewlines),
               !refreshToken.isEmpty else {
             throw ChatServiceError.unavailable("Please sign in again to refresh this account.")
         }
+        let scopes: [String]? = switch resource {
+        case .session: nil
+        case .graph: ["offline_access", "https://graph.microsoft.com/.default"]
+        case .presence: EntraOAuthConfiguration.microsoftTeamsPresenceScopes
+        }
         let task = Task<String, Error> {
             defer { refreshes[accountID] = nil }
-            let requestConfiguration = graph ? EntraOAuthConfiguration(
-                clientID: configuration.clientID,
-                tenantID: configuration.tenantID,
-                scopes: ["offline_access", "https://graph.microsoft.com/.default"],
-                authorityHost: configuration.authorityHost
-            ) : configuration
+            let requestConfiguration = scopes.map {
+                EntraOAuthConfiguration(
+                    clientID: configuration.clientID,
+                    tenantID: configuration.tenantID,
+                    scopes: $0,
+                    authorityHost: configuration.authorityHost
+                )
+            } ?? configuration
             do {
                 let response = try await oauthClient.refreshTokens(
                     refreshToken: refreshToken,
@@ -691,18 +723,7 @@ public actor RefreshingGraphTokenProvider: GraphTokenProvider {
                 guard try store.reload(for: accountID) == credentials else { throw CancellationError() }
                 let access = response.accessToken.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !access.isEmpty else { throw ChatServiceError.unavailable("Missing access token.") }
-                if graph {
-                    if let rotated = response.refreshToken, rotated != refreshToken {
-                        try store.save(StoredAccountCredentials(
-                            accountID: accountID, tenantID: credentials.tenantID, userID: credentials.userID,
-                            accessToken: credentials.accessToken, refreshToken: rotated,
-                            expiresAt: credentials.expiresAt, scopes: credentials.scopes
-                        ))
-                    }
-                    if let seconds = response.expiresIn {
-                        graphTokens[accountID] = (access, now().addingTimeInterval(TimeInterval(seconds)))
-                    }
-                } else {
+                if resource == .session {
                     try store.save(oauthClient.makeCredentials(
                         accountID: accountID,
                         tenantID: credentials.tenantID,
@@ -711,16 +732,26 @@ public actor RefreshingGraphTokenProvider: GraphTokenProvider {
                         fallbackRefreshToken: refreshToken,
                         fallbackScopes: credentials.scopes
                     ))
+                } else {
+                    if let rotated = response.refreshToken, rotated != refreshToken {
+                        try store.save(StoredAccountCredentials(
+                            accountID: accountID, tenantID: credentials.tenantID, userID: credentials.userID,
+                            accessToken: credentials.accessToken, refreshToken: rotated,
+                            expiresAt: credentials.expiresAt, scopes: credentials.scopes
+                        ))
+                    }
+                    if let seconds = response.expiresIn {
+                        cachedTokens[accountID, default: [:]][resource] = (access, now().addingTimeInterval(TimeInterval(seconds)))
+                    }
                 }
                 return access
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                let resource = graph ? "Microsoft Graph" : "Session"
-                throw ChatServiceError.unavailable("\(resource) refresh failed. Please sign in again (\(error.localizedDescription)).")
+                throw ChatServiceError.unavailable("\(resource.title) refresh failed. Please sign in again (\(error.localizedDescription)).")
             }
         }
-        refreshes[accountID] = (graph, task)
+        refreshes[accountID] = (resource, task)
         return try await task.value
     }
 }
@@ -729,6 +760,13 @@ struct SupplementalGraphTokenProvider: GraphTokenProvider {
     let session: RefreshingGraphTokenProvider
 
     func accessToken(for accountID: AccountID) async throws -> String {
-        try await session.token(for: accountID, additionalGraphResource: true)
+        try await session.token(for: accountID, resource: .graph)
+    }
+
+    func accessToken(for accountID: AccountID, resource: GraphTokenResource) async throws -> String {
+        switch resource {
+        case .graph: try await session.token(for: accountID, resource: .graph)
+        case .presence: try await session.token(for: accountID, resource: .presence)
+        }
     }
 }
